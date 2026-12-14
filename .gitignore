@@ -1,0 +1,10 @@
+/*
+!/.github/
+!/.gitignore
+!/README.md
+!/Cargo.toml
+!/Cargo.lock
+!/build.rs
+!/src/
+!/assets/
+!/RUST.md

@@ -1,0 +1,42 @@
+name: VX9S
+on: [push, pull_request, workflow_dispatch]
+permissions:
+  contents: read
+concurrency:
+  group: vx9s-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  portable:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo test --lib
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test --release --lib
+      - run: cargo build --release --bin vx9s-standalone
+        if: hashFiles('src/main.rs') != ''
+      - name: Verify app icon and package executable
+        if: hashFiles('src/main.rs') != ''
+        shell: pwsh
+        run: |
+          New-Item -Type Directory dist
+          Copy-Item target/release/vx9s-standalone.exe dist/VX9S-Standalone.exe
+          Add-Type -AssemblyName System.Drawing
+          $app = Get-Item dist/VX9S-Standalone.exe
+          $icon = [Drawing.Icon]::ExtractAssociatedIcon($app.FullName)
+          if (!$icon -or $app.VersionInfo.ProductName -ne 'VX9S Standalone') { throw 'Missing Windows resources' }
+          $icon.Dispose()
+          Get-FileHash $app.FullName
+      - uses: actions/upload-artifact@v4
+        if: hashFiles('src/main.rs') != ''
+        with:
+          name: VX9S-Windows-x64
+          path: dist/VX9S-Standalone.exe
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dependency-lock
+          path: Cargo.lock
