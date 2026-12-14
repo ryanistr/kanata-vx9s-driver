@@ -261,7 +261,7 @@ mod tests {
             p.insert("LED_TYPE".into(), mode);
             p.insert("LED_CYCTIME".into(), 0);
             let out = encode(&b, &p).unwrap();
-            assert_eq!(out[&24][4], expect[mode], "mode {mode}");
+            assert_eq!(out[&24][4], expect[mode as usize], "mode {mode}");
             assert_eq!(out[&48][3] & 0x80 != 0, (8..=11).contains(&mode), "mode {mode}");
             let mut back = defaults();
             decode(&out, &mut back).unwrap();
