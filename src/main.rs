@@ -59,7 +59,7 @@ fn open_mouse() -> Result<hidapi::HidDevice> {
         if info.vendor_id() == 0x30fa && info.product_id() == 0x1040
             && info.usage_page() == 0xff01 && info.usage() == 1 && info.interface_number() == 1 {
             if found.is_some() { bail!("Connect one VX9S"); }
-            found = Some(PathBuf::from(info.path().to_str().unwrap_or_default()));
+            found = Some(info.path().to_owned());
         }
     }
     let path = found.context("Connect one VX9S")?;
