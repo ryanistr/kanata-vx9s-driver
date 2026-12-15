@@ -211,7 +211,7 @@ fn rec_events(record: &[u8]) -> Vec<[u8; 8]> {
 }
 fn rec_set_events(record: &mut [u8], events: &[[u8; 8]]) {
     record[63] = events.len().min(255) as u8;
-    for b in &mut record[81..] { *b = 0; }
+    record[81..81 + 255 * 8].fill(0);
     for (i, e) in events.iter().enumerate().take(255) {
         record[81 + i * 8..89 + i * 8].copy_from_slice(e);
     }
@@ -306,6 +306,9 @@ struct App {
     shortcut_key: String,
     shortcut_mods: [bool; 4],
     insert_for: Option<usize>,
+    event_row: Option<usize>,
+    event_action: u8,
+    event_position: u8,
     insert_key: String,
     insert_delay: String,
     color_for: Option<(String, usize)>,
@@ -358,6 +361,7 @@ impl App {
             notice: String::new(), busy: false, rx: None,
             textures, open_menu: None, macros, macro_sel: 0,
             recording: false, shortcut_for: None, shortcut_key: String::new(),
+            event_row: None, event_action: 0, event_position: 0,
             shortcut_mods: [false; 4], insert_for: None, insert_key: String::new(), insert_delay: "50".into(),
             color_for: None, color_val: egui::Color32::WHITE,
         };
@@ -749,6 +753,7 @@ impl App {
         let items: Vec<String> = self.macros.iter().enumerate()
             .map(|(_, m)| format!("{} / {}", m.group, macro_name(&m.record))).collect();
         let mut chosen: Option<usize> = None;
+        let mut edit = false;
         for (bi, bx) in [39.0f32, 280.0, 522.0].iter().enumerate() {
             egui::Area::new(egui::Id::new(format!("macbox{bi}")))
                 .fixed_pos(egui::Pos2::new(*bx, 199.0))
@@ -768,7 +773,11 @@ impl App {
                                 if bi == 1 {
                                     for (ei, e) in events.iter().enumerate() {
                                         ui.horizontal(|ui| {
-                                            ui.label(describe_event(e));
+                                            let row = ui.selectable_label(self.event_row == Some(ei), describe_event(e));
+                                            if self.insert_for.is_none() && (row.clicked() || row.double_clicked()) {
+                                                self.event_row = Some(ei);
+                                                edit = row.double_clicked();
+                                            }
                                             if ui.small_button("Del").clicked() {
                                                 chosen = Some(usize::MAX - ei);
                                             }
@@ -785,6 +794,9 @@ impl App {
                 });
         }
         if let Some(c) = chosen {
+            self.event_row = None;
+            self.insert_for = None;
+            self.recording = false;
             if c >= usize::MAX - 1000 {
                 let ei = usize::MAX - c;
                 if let Some(rec) = self.macros.get_mut(self.macro_sel) {
@@ -801,9 +813,9 @@ impl App {
         for (x, label) in [(136.0, "Record"), (376.0, "Insert Event"), (620.0, "New Macro")] {
             if ui.put(self.rect(x - 95.0, 515.0, 190.0, 34.0), egui::Button::new(label)).clicked() {
                 match label {
-                    "Record" => { self.recording = !self.recording; }
-                    "Insert Event" => { self.insert_for = Some(self.macro_sel); self.insert_key.clear(); }
-                    _ => { self.new_macro(); }
+                    "Record" => { self.insert_for = None; self.recording = !self.recording; }
+                    "Insert Event" => { self.open_event(false); }
+                    _ => { self.insert_for = None; self.event_row = None; self.recording = false; self.new_macro(); }
                 }
             }
         }
@@ -815,14 +827,21 @@ impl App {
             let mut dirty = false;
             let modes = [(2, "Cycle until the key released"), (1, "Cycle until the key clicked again"), (0, "Specified cycle times")];
             for (i, (code, text)) in modes.into_iter().enumerate() {
-                let y = 196.0 + 40.0 * i as f32;
+                let y = [196.0, 236.0, 272.0][i];
                 let width = if code == 0 { 158.0 } else { 250.0 };
-                if ui.put(self.rect(742.0, y - 12.0, width, 24.0), egui::RadioButton::new(mode == code, text)).clicked() {
+                let hit = ui.interact(self.rect(742.0, y - 12.0, width, 24.0),
+                    ui.id().with(("playback", code)), egui::Sense::click());
+                if mode == code {
+                    ui.painter().circle_filled(egui::pos2(762.0, y), 5.5, egui::Color32::RED);
+                }
+                ui.painter().text(egui::pos2(777.0, y), egui::Align2::LEFT_CENTER, text,
+                    egui::FontId::proportional(13.0), if hit.hovered() { egui::Color32::WHITE } else { egui::Color32::LIGHT_GRAY });
+                if hit.clicked() {
                     mode = code;
                     dirty = true;
                 }
             }
-            if mode == 0 && ui.put(self.rect(904.0, 262.0, 70.0, 20.0),
+            if mode == 0 && ui.put(self.rect(904.0, 263.0, 70.0, 18.0),
                 egui::DragValue::new(&mut times).range(1..=255)).changed() {
                 dirty = true;
             }
@@ -840,10 +859,30 @@ impl App {
         if ui.put(self.rect(750.0, 351.0, 220.0, 25.0), egui::Button::new("Export group")).clicked() {
             self.export_group();
         }
-        self.label(ui, 861.0, 452.0, "Del removes selected event", egui::Color32::GRAY);
+        if self.event_row.is_some() && (edit || ui.put(self.rect(750.0, 381.0, 220.0, 25.0),
+            egui::Button::new("Change Parameters")).clicked()) {
+            self.open_event(true);
+        }
         if self.recording {
             self.label(ui, 510.0, 590.0, "Recording… press keys, Esc to finish", egui::Color32::YELLOW);
         }
+    }
+
+    fn open_event(&mut self, edit: bool) {
+        self.recording = false;
+        self.event_action = 0;
+        self.event_position = if self.event_row.is_some() { 1 } else { 0 };
+        self.insert_key.clear();
+        self.insert_delay = "50".into();
+        if edit {
+            let Some(row) = self.event_row else { return };
+            let e = rec_events(&self.macros[self.macro_sel].record)[row];
+            self.event_position = 3;
+            self.event_action = e[0];
+            self.insert_key = e[1].to_string();
+            self.insert_delay = u16::from_le_bytes([e[6], e[7]]).to_string();
+        }
+        self.insert_for = Some(self.macro_sel);
     }
 
     fn save_macros(&self) {
@@ -885,6 +924,9 @@ impl App {
                     }
                 }
                 if self.macros.len() > before {
+                    self.event_row = None;
+                    self.insert_for = None;
+                    self.recording = false;
                     self.macro_sel = before;
                     self.save_macros();
                 }
@@ -1128,7 +1170,21 @@ impl App {
         if let Some(sel) = self.insert_for {
             let mut close = false;
             let mut apply = false;
-            egui::Window::new("Insert Event").collapsible(false).resizable(false).show(ctx, |ui| {
+            let editing = self.event_position == 3;
+            let title = if editing { "Change Parameters" } else { "Insert Event" };
+            egui::Window::new(title).collapsible(false).resizable(false).show(ctx, |ui| {
+                if !editing && self.event_row.is_some() {
+                    ui.horizontal(|ui| {
+                        ui.radio_value(&mut self.event_position, 2, "Insert previous");
+                        ui.radio_value(&mut self.event_position, 1, "Insert after");
+                        ui.radio_value(&mut self.event_position, 0, "Append");
+                    });
+                }
+                ui.horizontal(|ui| {
+                    if !editing { ui.radio_value(&mut self.event_action, 0, "Press and release"); }
+                    ui.radio_value(&mut self.event_action, 1, "Press Down");
+                    ui.radio_value(&mut self.event_action, 2, "Release");
+                });
                 ui.horizontal(|ui| {
                     ui.label("Key (VK code, 240=Left,241=Right,242=Middle):");
                     ui.text_edit_singleline(&mut self.insert_key);
@@ -1138,22 +1194,46 @@ impl App {
                     ui.text_edit_singleline(&mut self.insert_delay);
                 });
                 ui.horizontal(|ui| {
-                    if ui.button("Insert").clicked() { apply = true; }
+                    if ui.button(if editing { "Save" } else { "Insert" }).clicked() { apply = true; }
                     if ui.button("Cancel").clicked() { close = true; }
                 });
             });
             if apply {
-                if let (Ok(code), Ok(delay)) = (self.insert_key.trim().parse::<i32>(), self.insert_delay.trim().parse::<u16>()) {
+                if let (Ok(code), Ok(delay)) = (self.insert_key.trim().parse::<u8>(), self.insert_delay.trim().parse::<u16>()) {
+                    if !matches!(code, 240..=242) && vx9s_standalone::vk_to_hid(code.into()).is_none() {
+                        self.notice = "Unsupported key code".into();
+                        return;
+                    }
                     if let Some(rec) = self.macros.get_mut(sel) {
                         let mut evs = rec_events(&rec.record);
-                        let mut e = [0u8; 8];
-                        e[0] = 1; e[1] = code as u8; e[6..8].copy_from_slice(&delay.to_le_bytes());
-                        let mut e2 = e; e2[0] = 2;
-                        evs.push(e); evs.push(e2);
-                        if evs.len() > 255 { evs.truncate(255); }
+                        let pos = match (self.event_position, self.event_row) {
+                            (1, Some(i)) => i + 1,
+                            (2 | 3, Some(i)) => i,
+                            _ => evs.len(),
+                        };
+                        if pos > evs.len() || (editing && pos == evs.len()) { return; }
+                        let mut e = if editing { evs[pos] } else { [0u8; 8] };
+                        e[0] = self.event_action.max(1);
+                        e[1] = code;
+                        e[6..8].copy_from_slice(&delay.to_le_bytes());
+                        if editing { evs[pos] = e; } else {
+                            evs.insert(pos, e);
+                            if self.event_action == 0 {
+                                e[0] = 2;
+                                evs.insert(pos + 1, e);
+                            }
+                        }
+                        if evs.len() > 255 {
+                            self.notice = "Limit: 255 events".into();
+                            return;
+                        }
+                        self.event_row = Some(pos + usize::from(self.event_action == 0));
                         rec_set_events(&mut rec.record, &evs);
                     }
                     self.save_macros();
+                } else {
+                    self.notice = "Enter a key code and a delay of 0–65535 ms".into();
+                    return;
                 }
                 self.insert_for = None;
             }
