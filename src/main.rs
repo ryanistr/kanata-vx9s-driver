@@ -133,7 +133,7 @@ fn same(a: &Blocks, b: &Blocks) -> bool {
 }
 
 fn apply_direct(expected: Blocks, changes: &Profile,
-                macro_events: &BTreeMap<usize, (Vec<(u8, i32, i32)>, u8)>) -> Result<Blocks> {
+                macro_events: &vx9s_standalone::MacroMap) -> Result<Blocks> {
     let dev = open_mouse()?;
     let original = snapshot(&dev)?;
     if !same(&expected, &original) {
@@ -432,7 +432,7 @@ impl App {
         }
         let old = self.store.profiles[self.store.active].clone();
         let new = self.p.clone();
-        let mut macro_events: BTreeMap<usize, (Vec<(u8, i32, i32)>, u8)> = BTreeMap::new();
+        let mut macro_events: vx9s_standalone::MacroMap = BTreeMap::new();
         for i in 0..6 {
             if new[&format!("K{i}")] == 9 {
                 let idx = new[&format!("MACRO{i}")] as usize;
@@ -443,7 +443,8 @@ impl App {
                 let rec = &self.macros[idx].record;
                 let events = rec_events(rec).iter()
                     .map(|e| (e[0], e[1] as i32, u16::from_le_bytes([e[6], e[7]]) as i32)).collect();
-                macro_events.insert(SLOTS_HERE[i], (events, rec[76]));
+                let mode = if rec[60] <= 2 { rec[60] } else { 0 };
+                macro_events.insert(SLOTS_HERE[i], (events, mode, rec[61].max(1)));
             }
         }
         let (tx, rx) = channel();
@@ -804,7 +805,36 @@ impl App {
                 }
             }
         }
-        self.label(ui, 858.0, 231.0, "Macro editor", egui::Color32::WHITE);
+        // Playback mode (vendor-verified): record byte 60 = 0 specified,1 toggle,2 hold;
+        // byte 61 = specified repeat count.
+        if self.macro_sel < self.macros.len() {
+            let mut mode = self.macros[self.macro_sel].record[60] as i32;
+            let mut times = self.macros[self.macro_sel].record[61].max(1) as i32;
+            let mut dirty = false;
+            let modes = ["Cycle until the key released", "Cycle until the key clicked again", "Specified cycle times"];
+            for (i, text) in modes.iter().enumerate() {
+                let y = 196.0 + 40.0 * i as f32;
+                let mark = if mode == i as i32 { "●" } else { "○" };
+                ui.put(self.rect(742.0, y - 10.0, 20.0, 20.0),
+                    egui::Label::new(egui::RichText::new(mark).color(egui::Color32::WHITE).size(15.0)));
+                ui.put(self.rect(762.0, y - 10.0, 220.0, 20.0),
+                    egui::Label::new(egui::RichText::new(*text).color(egui::Color32::WHITE).size(14.0)));
+                if ui.put(self.rect(742.0, y - 12.0, 250.0, 24.0), invisible_btn()).clicked() {
+                    mode = i as i32;
+                    dirty = true;
+                }
+            }
+            if ui.put(self.rect(904.0, 262.0, 70.0, 20.0),
+                egui::DragValue::new(&mut times).range(1..=255)).changed() {
+                dirty = true;
+            }
+            if dirty {
+                let rec = &mut self.macros[self.macro_sel].record;
+                rec[60] = mode as u8;
+                rec[61] = times as u8;
+            }
+        }
+        self.label(ui, 858.0, 303.0, "Macro editor", egui::Color32::WHITE);
         if ui.put(self.rect(750.0, 321.0, 220.0, 25.0), egui::Button::new("Import group")).clicked() {
             self.import_group();
         }
@@ -1133,7 +1163,8 @@ fn vk_to_hid_pub(vk: i32) -> bool {
 fn vk_to_hid(vk: i32) -> Option<u8> {
     Some(match vk {
         0x41..=0x5A => (vk - 0x41 + 4) as u8,
-        0x30..=0x39 => (vk - 0x30 + 30) as u8,
+        0x30 => 0x27,
+        0x31..=0x39 => (vk - 0x31 + 0x1E) as u8,
         _ => return None,
     })
 }
