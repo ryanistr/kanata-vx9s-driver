@@ -2,6 +2,7 @@ use anyhow::{bail, ensure, Context, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 pub mod library;
+pub mod events;
 
 // Device blocks (8 bytes each) at feature-report addresses.
 pub const ADDRESSES: [u16; 7] = [8, 16, 24, 32, 40, 48, 56];
@@ -165,6 +166,7 @@ fn insert_stream(out: &mut Blocks, body: &[u8]) -> Result<()> {
 fn remove_stream(out: &mut Blocks, length: usize) -> Result<()> {
     if length == 0 { return Ok(()); }
     let (stream, idx) = stream_bytes(out)?;
+    ensure!(length <= idx, "Invalid action stream length");
     let mut new = stream[..idx - length].to_vec();
     new.extend_from_slice(&stream[idx..]);
     write_bytes(out, 1024, &new)?;
@@ -179,8 +181,23 @@ fn remove_stream(out: &mut Blocks, length: usize) -> Result<()> {
     adjust_tails(out, -(length as i32));
     Ok(())
 }
-pub type MacroSpec = (Vec<(u8, i32, i32)>, u8, u8);
+pub type MacroSpec = (Vec<events::Event>, u8, u8);
 pub type MacroMap = BTreeMap<usize, MacroSpec>;
+
+fn previous_macro_size(out: &Blocks, entry: Option<[u8; 16]>) -> Result<usize> {
+    let e = entry.context("Missing macro entry")?;
+    let (_, end) = stream_bytes(out)?;
+    let start = u16::from_le_bytes([e[5], e[6] & 0x3f]) as usize;
+    ensure!(start >= 1024 && start < 1024 + end, "Invalid macro address");
+    // Inline XY/DPI arguments and LED tables are not part of the event count.
+    for slot in 0..6 {
+        if let Some(other) = read_entry(out, slot) {
+            let addr = u16::from_le_bytes([other[5], other[6] & 0x3f]) as usize;
+            ensure!(addr <= start || addr >= 1024 + end, "Remove later macro assignments first");
+        }
+    }
+    Ok(1024 + end - start)
+}
 
 fn apply_action(out: &mut Blocks, values: &Profile, i: usize, slot: usize, new: i32,
                 macro_events: &MacroMap) -> Result<()> {
@@ -194,10 +211,7 @@ fn apply_action(out: &mut Blocks, values: &Profile, i: usize, slot: usize, new: 
             remove_stream(out, 8)?;
             if let Some(b) = out.get_mut(&352) { b[3] = b[3].saturating_sub(8); }
         } else if old == 9 {
-            let prev = match old_entry {
-                Some(e) if e[6] == 0x84 || e[6] == 0x04 => (((e[1] & 0x7f) as usize + 1) * 2 + 7) / 8 * 8,
-                _ => 0,
-            };
+            let prev = previous_macro_size(out, old_entry)?;
             remove_stream(out, prev)?;
             if let Some(b) = out.get_mut(&352) { b[3] = b[3].saturating_sub(prev as u8); }
         }
@@ -231,17 +245,15 @@ fn apply_action(out: &mut Blocks, values: &Profile, i: usize, slot: usize, new: 
         ensure!(*mode <= 2, "Unsupported macro playback mode");
         let hold = *mode == 2;
         if old == 9 {
-            let prev = match read_entry(out, slot) {
-                Some(e) if e[6] == 0x84 || e[6] == 0x04 => (((e[1] & 0x7f) as usize + 1) * 2 + 7) / 8 * 8,
-                _ => 0,
-            };
+            let prev = previous_macro_size(out, read_entry(out, slot))?;
             remove_stream(out, prev)?;
             if let Some(b) = out.get_mut(&352) { b[3] = b[3].saturating_sub(prev as u8); }
         }
         let count = if *mode == 0 { (*times).max(1) } else { 1 };
-        let (body, last_index) = compile_macro(events, count)?;
-        ensure!(body.len() <= 255, "Macro body too large");
-        let entry = [0, last_index as u8 | if hold { 0x80 } else { 0 }, 0xff, 0, 0, 0,
+        let (_, offset) = stream_bytes(out)?;
+        let (body, last_index) = events::compile(events, count, 1024 + offset)?;
+        ensure!(offset + body.len() <= 255, "Macro body too large");
+        let entry = [0, last_index as u8 | if hold { 0x80 } else { 0 }, 0xff, 0, 0, offset as u8,
             if *mode == 1 { 0x84 } else { 0x04 }, 0, 0x0a, 0];
         write_bytes(out, addr, &entry)?;
         insert_stream(out, &body)?;
@@ -315,35 +327,6 @@ pub fn defaults() -> Profile {
     p
 }
 
-pub fn compile_macro(events: &[(u8, i32, i32)], count: u8) -> Result<(Vec<u8>, usize)> {
-    fn device_code(code: i32) -> Result<u8> {
-        Ok(match code {
-            240 => 241, 241 => 243, 242 => 242,
-            _ => vk_to_hid(code).context("Unsupported macro key code")?,
-        })
-    }
-    let mut tokens: Vec<u16> = vec![count.max(1) as u16];
-    for &(typ, code, delay) in events {
-        let device = device_code(code)? as u16;
-        let (remainder, ticks) = if delay <= 127 {
-            (delay.max(1), 0)
-        } else {
-            let ticks = (delay - 127 + 126) / 127;
-            (delay - 127 * ticks, ticks)
-        };
-        let type_byte = (remainder as u8) | if typ == 1 { 0x80 } else { 0 };
-        tokens.push((device << 8) | type_byte as u16);
-        tokens.extend(std::iter::repeat(0x7fu16).take(ticks as usize));
-    }
-    let mut body = Vec::new();
-    for token in &tokens {
-        body.extend_from_slice(&token.to_le_bytes());
-    }
-    while body.len() % 8 != 0 {
-        body.extend_from_slice(&[0, 0]);
-    }
-    Ok((body, tokens.len() - 1))
-}
 
 fn in_range(p: &Profile, key: &str, lo: i32, hi: i32) -> bool {
     p.get(key).is_some_and(|v| (lo..=hi).contains(v))
@@ -474,8 +457,19 @@ pub fn encode_with_macros(raw: &Blocks, changes: &Profile,
     let mut changed_slots: Vec<(usize, usize, i32)> = Vec::new();
     for (i, &slot) in SLOTS.iter().enumerate() {
         let new = changes[&format!("K{i}")];
-        let changed_k = new != current[&format!("K{i}")]
-            || (new == 9 && changes[&format!("MACRO{i}")] != current[&format!("MACRO{i}")]);
+        let mut changed_k = new != current[&format!("K{i}")];
+        if !changed_k && new == 9 {
+            if let Some((events, mode, times)) = macro_events.get(&slot) {
+                let e = read_entry(raw, slot).context("Missing macro entry")?;
+                let addr = u16::from_le_bytes([e[5], e[6] & 0x3f]) as usize;
+                let offset = addr.checked_sub(1024).context("Invalid macro address")?;
+                let (body, n) = events::compile(events, if *mode == 0 { *times } else { 1 }, addr)?;
+                let (stream, _) = stream_bytes(raw)?;
+                changed_k = stream.get(offset..offset + body.len()) != Some(body.as_slice())
+                    || e[1] != (n as u8 | if *mode == 2 { 128 } else { 0 })
+                    || (e[6] & 128 != 0) != (*mode == 1);
+            }
+        }
         let hold_mode = new == 9 && macro_events.get(&slot).is_some_and(|m| m.1 == 2);
         let device = if new >= 4096 { 14 }
             else if new == 9 { if hold_mode { 14 } else { 13 } }
@@ -507,9 +501,7 @@ pub fn encode_with_macros(raw: &Blocks, changes: &Profile,
     }
     changed_slots.sort();
     for (slot, i, new) in changed_slots {
-        if !(new == 9 && current[&format!("K{i}")] == 9 && changes[&format!("MACRO{i}")] == current[&format!("MACRO{i}")]) {
-            apply_action(&mut out, &current, i, slot, new, macro_events)?;
-        }
+        apply_action(&mut out, &current, i, slot, new, macro_events)?;
     }
     {
         let b = out.get_mut(&24).unwrap();
@@ -747,13 +739,37 @@ mod tests {
         assert_eq!(encode(&out, &back).unwrap(), b);
     }
     #[test]
+    fn extended_macro_edit_and_remove() {
+        let b = base();
+        let mut p = defaults();
+        decode(&b, &mut p).unwrap();
+        p.insert("K4".into(), 9);
+        p.insert("MACRO4".into(), 0);
+        let mut map = MacroMap::new();
+        let mut r = library::MacroRec::blank("Test").record;
+        r[events::LED_BASE..events::LED_BASE+8].copy_from_slice(&[1,0,0,0,9,3,10,1]);
+        let led = events::Event::read(&r,[13,249,0,0,0,0,50,0]).unwrap();
+        map.insert(4, (vec![led],0,1));
+        let out = encode_with_macros(&b,&p,&map).unwrap();
+        assert_eq!(out[&1024].hex(), "010032f908040000");
+        assert_eq!(out[&1032].hex(), "0000000009030a01");
+        assert_eq!(out[&352][3],16);
+        map.get_mut(&4).unwrap().0[0].dat[0] = 15;
+        let edited = encode_with_macros(&out,&p,&map).unwrap();
+        assert_eq!(edited[&1024].hex(), "010032f908840000");
+        p.insert("K4".into(),5);
+        let restored = encode(&edited,&p).unwrap();
+        assert_eq!(restored,b);
+    }
+    #[test]
     fn macro_copper() {
         let b = base();
         let mut p = defaults();
         decode(&b, &mut p).unwrap();
         p.insert("K4".into(), 9);
         p.insert("MACRO4".into(), 6);
-        let events = vec![(1, 241, 1000), (1, 240, 1000), (2, 240, 100)];
+        let events = [[1,241,0,0,0,0,232,3],[1,240,0,0,0,0,232,3],[2,240,0,0,0,0,100,0]]
+            .map(|dat| events::Event::read(&[], dat).unwrap()).to_vec();
         let mut map = BTreeMap::new();
         map.insert(4usize, (events, 1u8, 10u8));
         let out = encode_with_macros(&b, &p, &map).unwrap();
@@ -778,7 +794,7 @@ mod tests {
         decode(&b, &mut p).unwrap();
         p.insert("K4".into(), 9);
         p.insert("MACRO4".into(), 0);
-        let events = vec![(1, 0x56, 60), (2, 0x56, 60)];
+        let events = [1,2].map(|t| events::Event::read(&[], [t,0x56,0,0,0,0,60,0]).unwrap()).to_vec();
         let mut map = BTreeMap::new();
         map.insert(4usize, (events.clone(), 0u8, 3u8));
         let out = encode_with_macros(&b, &p, &map).unwrap();

@@ -190,6 +190,9 @@ fn spi_set(code: u32, param: usize, value: usize) -> Result<()> {
 
 // ---------- Macro DAT files ----------
 use vx9s_standalone::library::{Edit, Library, MacroRec};
+use vx9s_standalone::events::{self, Event, DPI_VALUES, LED_BASE};
+const LED_PRESETS: [&str; 4] = ["0100000009030a01", "0100000008000100",
+    "010000000b020100", "030000000b0014000700140004001400"];
 fn macro_name(record: &[u8]) -> String {
     let units: Vec<u16> = record.iter().take(60).cloned().collect::<Vec<u8>>().chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
     let s: String = units.iter().take_while(|u| **u != 0).filter_map(|u| char::from_u32(*u as u32)).collect();
@@ -206,6 +209,7 @@ fn rec_events(record: &[u8]) -> Vec<[u8; 8]> {
         .collect()
 }
 fn rec_set_events(record: &mut [u8], events: &[[u8; 8]]) {
+    events::update_counts(record, events);
     record[63] = events.len().min(255) as u8;
     record[81..81 + 255 * 8].fill(0);
     for (i, e) in events.iter().enumerate().take(255) {
@@ -246,6 +250,17 @@ fn load_macros(folder: &std::path::Path) -> Vec<MacroRec> {
     out
 }
 fn describe_event(e: &[u8; 8]) -> String {
+    let ms = u16::from_le_bytes([e[6], e[7]]);
+    match e[1] {
+        246 => {
+            let (x,y) = events::coordinates(e);
+            return format!("XY {x}, {y} · {ms} ms");
+        }
+        248 if e[0] == 10 => return format!("Reset DPI · {ms} ms"),
+        248 => return format!("DPI {} · {ms} ms", DPI_VALUES.get(e[2].wrapping_sub(1) as usize).copied().unwrap_or(0)),
+        249 => return format!("LED {} · {ms} ms", e[0].saturating_sub(12)),
+        _ => {}
+    }
     let key = match e[1] {
         240 => "Left Click".to_string(),
         241 => "Right Click".to_string(),
@@ -297,6 +312,9 @@ struct App {
     insert_for: Option<usize>,
     event_row: Option<usize>,
     event_action: u8,
+    motion: (i16, i16),
+    dpi_code: u8,
+    led_params: String,
     event_position: u8,
     insert_key: String,
     insert_delay: String,
@@ -356,6 +374,7 @@ impl App {
             textures, open_menu: None, macros, macro_sel: 0, group_dialog: None,
             recording: false, shortcut_for: None, shortcut_key: String::new(),
             event_row: None, event_action: 0, event_position: 0,
+            motion: (0,0), dpi_code: 1, led_params: LED_PRESETS[0].into(),
             shortcut_mods: [false; 4], insert_for: None, insert_key: String::new(), insert_delay: "50".into(),
             color_for: None, color_val: egui::Color32::WHITE,
         };
@@ -433,8 +452,10 @@ impl App {
                     return;
                 }
                 let rec = &self.macros[idx].record;
-                let events = rec_events(rec).iter()
-                    .map(|e| (e[0], e[1] as i32, u16::from_le_bytes([e[6], e[7]]) as i32)).collect();
+                let events = match rec_events(rec).into_iter().map(|e| Event::read(rec, e)).collect::<Result<Vec<_>>>() {
+                    Ok(events) => events,
+                    Err(e) => { self.notice = e.to_string(); return; }
+                };
                 let mode = if rec[60] <= 2 { rec[60] } else { 0 };
                 macro_events.insert(SLOTS_HERE[i], (events, mode, rec[61].max(1)));
             }
@@ -887,6 +908,9 @@ impl App {
     fn open_event(&mut self, edit: bool) {
         self.recording = false;
         self.event_action = 0;
+        self.motion = (0,0);
+        self.dpi_code = 1;
+        self.led_params = LED_PRESETS[0].into();
         self.event_position = if self.event_row.is_some() { 1 } else { 0 };
         self.insert_key.clear();
         self.insert_delay = "50".into();
@@ -895,6 +919,13 @@ impl App {
             let e = rec_events(&self.macros[self.macro_sel].record)[row];
             self.event_position = 3;
             self.event_action = e[0];
+            if e[1] == 246 { self.motion = events::coordinates(&e); }
+            if e[1] == 248 { self.dpi_code = e[2].clamp(1,15); }
+            if e[1] == 249 {
+                if let Ok(event) = Event::read(&self.macros[self.macro_sel].record, e) {
+                    self.led_params = event.led.iter().map(|b| format!("{b:02x}")).collect();
+                }
+            }
             self.insert_key = e[1].to_string();
             self.insert_delay = u16::from_le_bytes([e[6], e[7]]).to_string();
         }
@@ -1216,6 +1247,46 @@ impl App {
                     });
                 }
                 ui.horizontal(|ui| {
+                    for (label, first, last) in [("Key / mouse", 0, 2), ("XY", 3, 6), ("DPI", 9, 10), ("LED", 13, 15)] {
+                        if ui.selectable_label((first..=last).contains(&self.event_action), label).clicked() {
+                            self.event_action = if editing && first == 0 { 1 } else { first };
+                        }
+                    }
+                });
+                match self.event_action {
+                    3..=6 => {
+                        ui.horizontal(|ui| {
+                            ui.label("X");
+                            ui.add(egui::DragValue::new(&mut self.motion.0).range(-32767..=32767));
+                            ui.label("Y");
+                            ui.add(egui::DragValue::new(&mut self.motion.1).range(-32767..=32767));
+                        });
+                    }
+                    9 | 10 => {
+                        ui.radio_value(&mut self.event_action, 9, "Set DPI");
+                        ui.radio_value(&mut self.event_action, 10, "Restore previous DPI");
+                        if self.event_action == 9 {
+                            egui::ComboBox::from_label("DPI").selected_text(DPI_VALUES[(self.dpi_code - 1) as usize].to_string()).show_ui(ui, |ui| {
+                                for (i, v) in DPI_VALUES.iter().enumerate() {
+                                    ui.selectable_value(&mut self.dpi_code, i as u8 + 1, format!("{v} (code {})", i + 1));
+                                }
+                            });
+                        }
+                    }
+                    13..=15 => {
+                        ui.horizontal(|ui| {
+                            for n in 0..3 { ui.radio_value(&mut self.event_action, 13 + n, format!("LED mode {}", n + 1)); }
+                        });
+                        ui.horizontal(|ui| {
+                            for (i, preset) in LED_PRESETS.iter().enumerate() {
+                                if ui.button(format!("Preset {}", i + 1)).clicked() { self.led_params = preset.to_string(); }
+                            }
+                        });
+                        ui.label("LED parameters (hex): header + 1–16 steps");
+                        ui.text_edit_singleline(&mut self.led_params);
+                    }
+                    _ => {
+                ui.horizontal(|ui| {
                     if !editing { ui.radio_value(&mut self.event_action, 0, "Press and release"); }
                     ui.radio_value(&mut self.event_action, 1, "Press Down");
                     ui.radio_value(&mut self.event_action, 2, "Release");
@@ -1224,6 +1295,8 @@ impl App {
                     ui.label("Key (VK code, 240=Left,241=Right,242=Middle):");
                     ui.text_edit_singleline(&mut self.insert_key);
                 });
+                    }
+                }
                 ui.horizontal(|ui| {
                     ui.label("Delay ms:");
                     ui.text_edit_singleline(&mut self.insert_delay);
@@ -1234,8 +1307,9 @@ impl App {
                 });
             });
             if apply {
-                if let (Ok(code), Ok(delay)) = (self.insert_key.trim().parse::<u8>(), self.insert_delay.trim().parse::<u16>()) {
-                    if !matches!(code, 240..=242) && vx9s_standalone::vk_to_hid(code.into()).is_none() {
+                let key = if self.event_action > 2 { Ok(0) } else { self.insert_key.trim().parse::<u8>() };
+                if let (Ok(code), Ok(delay)) = (key, self.insert_delay.trim().parse::<u16>()) {
+                    if self.event_action <= 2 && !matches!(code, 240..=242) && vx9s_standalone::vk_to_hid(code.into()).is_none() {
                         self.notice = "Unsupported key code".into();
                         return;
                     }
@@ -1247,9 +1321,31 @@ impl App {
                             _ => evs.len(),
                         };
                         if pos > evs.len() || (editing && pos == evs.len()) { return; }
-                        let mut e = if editing { evs[pos] } else { [0u8; 8] };
-                        e[0] = self.event_action.max(1);
-                        e[1] = code;
+                        if !editing && evs.len() >= 255 { self.notice = "Limit: 255 events".into(); return; }
+                        let mut e = match self.event_action {
+                            3..=6 => events::xy(self.motion.0, self.motion.1),
+                            9 => [9,248,self.dpi_code,0,0,0,0,0],
+                            10 => [10,248,0,0,0,0,0,0],
+                            13..=15 => {
+                                let Some(slot) = (0u8..5).find(|&s| !evs.iter().enumerate().any(|(j, old)|
+                                    (!editing || j != pos) && old[1] == 249 && old[2] == s)) else {
+                                    self.notice = "Maximum five LED tables".into(); return;
+                                };
+                                let text = self.led_params.trim();
+                                if !text.bytes().all(|b| b.is_ascii_hexdigit()) || text.len() % 2 != 0 || !(16..=136).contains(&text.len()) {
+                                    self.notice = "Invalid LED parameter bytes".into(); return;
+                                }
+                                let bytes: Vec<_> = (0..text.len()).step_by(2).map(|i| u8::from_str_radix(&text[i..i+2],16).unwrap()).collect();
+                                if bytes.len() != 4 + 4 * bytes[0] as usize {
+                                    self.notice = "LED step count does not match data".into(); return;
+                                }
+                                let start = LED_BASE + 68 * slot as usize;
+                                rec.record[start..start+68].fill(0);
+                                rec.record[start..start+bytes.len()].copy_from_slice(&bytes);
+                                [self.event_action,249,slot,0,0,0,0,0]
+                            }
+                            _ => [self.event_action.max(1),code,0,0,0,0,0,0],
+                        };
                         e[6..8].copy_from_slice(&delay.to_le_bytes());
                         if editing { evs[pos] = e; } else {
                             evs.insert(pos, e);
