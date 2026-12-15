@@ -168,8 +168,8 @@ fn relocate_macro(body: &mut [u8], count: usize, old: usize, new: usize) -> Resu
 fn apply_action(out: &mut Blocks, slot: usize, new: i32,
                 macro_events: &MacroMap) -> Result<()> {
     let addr = entry_addr(slot);
-    write_bytes(out, addr, &[0; 10])?;
     if let Some(usage) = media_usage(new) {
+        // The vendor overwrites eight bytes for media, retaining the slot's trailing flags.
         let entry = [0, 0, 0xff, (usage & 0xff) as u8, (usage >> 8) as u8, 0, 4, 0];
         write_bytes(out, addr, &entry)?;
     } else if new >= 4096 {
@@ -204,6 +204,8 @@ fn apply_action(out: &mut Blocks, slot: usize, new: i32,
         write_bytes(out, addr, &entry)?;
         insert_stream(out, &body)?;
         if let Some(b) = out.get_mut(&352) { b[3] = b[3].saturating_add(body.len() as u8); }
+    } else {
+        write_bytes(out, addr, &[0; 10])?;
     }
     Ok(())
 }
@@ -500,6 +502,17 @@ pub fn encode_with_macros(raw: &Blocks, changes: &Profile,
         let last = 1072.max(1024 + out[&352][3] as u16);
         out.retain(|&addr, _| addr <= last || addr >= 2048);
     }
+    // Media consumes no body. Its pointer is the next body's start, or the terminator.
+    if !changed_slots.is_empty() {
+        let mut cursor = 1024 + u16::from(block(&out, 352)?[3]);
+        for slot in (0..6).rev() {
+            match out[&8][slot] & 31 {
+                13 | 14 => cursor = action_address(&read_entry(&out, slot).context("Missing action")?)?,
+                15 => write_bytes(&mut out, entry_addr(slot) + 5, &cursor.to_le_bytes())?,
+                _ => {}
+            }
+        }
+    }
     {
         let b = out.get_mut(&24).unwrap();
         ensure!((0..6).contains(&(changes["DPI_LEVEL"])), "DPI_LEVEL");
@@ -672,11 +685,45 @@ mod tests {
         decode(&b, &mut p).unwrap();
         p.insert("K5".into(), 4096 | 0x7b);
         let out = encode(&b, &p).unwrap();
-        assert_eq!(&read_entry(&out, 4).unwrap()[..10], &next);
+        let mut shifted = next;
+        shifted[5] = 8;
+        assert_eq!(&read_entry(&out, 4).unwrap()[..10], &shifted);
         assert_eq!(out[&1024][3], 69);
         p.insert("K5".into(), 4);
         let restored = encode(&out, &p).unwrap();
         assert_eq!(&read_entry(&restored, 4).unwrap()[..10], &next);
+    }
+    #[test]
+    fn mixed_media_matches_vendor_holdmode_and_volup_captures() {
+        let b = base();
+        let mut p = defaults();
+        decode(&b, &mut p).unwrap();
+        p.insert("K5".into(),26);
+        p.insert("K4".into(),9);
+        p.insert("MACRO4".into(),0);
+        p.insert("K3".into(),30);
+        let events = [[1,241,0,0,0,0,232,3],[1,240,0,0,0,0,232,3],[2,240,0,0,0,0,100,0]]
+            .map(|dat| events::Event::read(&[],dat).unwrap());
+        let specs = MacroMap::from([(4,(events.to_vec(),2,1))]);
+        let mut prior = b.clone();
+        prior.get_mut(&216).unwrap()[2] = 10;
+        let out = encode_with_macros(&prior,&p,&specs).unwrap();
+        for (addr, expected) in [
+            (8,"2122232f2e2f0000"),(192,"ffe9000004000000"),(200,"0091ff0000000400"),
+            (208,"0a000000ffe20028"),(216,"04000a0000000000"),(352,"ff00002804000a00"),
+            (1024,"0100eff37f007f00"),(1032,"7f007f007f007f00"),(1040,"7f00eff17f007f00"),
+            (1048,"7f007f007f007f00"),(1056,"7f0064f100000000"),(1064,"01009b047f001404"),
+        ] { assert_eq!(out[&addr].hex(),expected,"block {addr}"); }
+        p.insert("K3".into(),6);
+        p.insert("K4".into(),0x1143);
+        let mut prior = b;
+        prior.get_mut(&192).unwrap()[6] = 128;
+        let shortcut = encode(&prior,&p).unwrap();
+        for (addr, expected) in [
+            (8,"2122232f2e260000"),(192,"ffe9000004008000"),(200,"0082ffb700000400"),
+            (208,"8000000000000000"),(352,"ff00000804000a00"),(1024,"010084e084060000"),
+            (1032,"01009b047f001404"),
+        ] { assert_eq!(shortcut[&addr].hex(),expected,"block {addr}"); }
     }
     #[test]
     fn button_response_vendor_captures() {
