@@ -980,11 +980,11 @@ impl App {
                 }
                 let usb_text = if self.raw.is_some() { "USB connected" } else { "Reconnect" };
                 let usb_col = if self.raw.is_some() { egui::Color32::from_rgb(101, 235, 204) } else { egui::Color32::from_rgb(255, 186, 186) };
-                self.label(ui, 920.0, 166.0, usb_text, usb_col);
-                if ui.put(self.rect(845.0, 148.0, 145.0, 36.0), invisible_btn()).clicked() && !self.busy {
+                self.label(ui, 868.0, 166.0, usb_text, usb_col);
+                if ui.put(self.rect(800.0, 148.0, 130.0, 36.0), invisible_btn()).clicked() && !self.busy {
                     self.start_reload();
                 }
-                self.label(ui, 938.0, 166.0, "English", egui::Color32::WHITE);
+                self.label(ui, 962.0, 166.0, "English", egui::Color32::WHITE);
                 match self.tab {
                     0 => self.draw_base(ui),
                     1 => self.draw_macros(ui),
