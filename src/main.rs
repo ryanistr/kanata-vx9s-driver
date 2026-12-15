@@ -535,7 +535,11 @@ impl App {
 
     fn dropdown(&mut self, ui: &mut egui::Ui, id: &str, x: f32, y: f32, w: f32, current: &str, items: &[String]) -> Option<usize> {
         let rect = self.rect(x, y, w, 34.0);
-        let resp = ui.put(rect, egui::Button::new(format!("{current}  ▾")).min_size(rect.size()));
+        let resp = ui.put(rect, egui::Button::new(current).min_size(rect.size()));
+        let center = rect.right_center() - egui::vec2(11., 0.);
+        ui.painter().add(egui::Shape::convex_polygon(
+            vec![center + egui::vec2(-4., -2.), center + egui::vec2(4., -2.), center + egui::vec2(0., 3.)],
+            egui::Color32::LIGHT_GRAY, egui::Stroke::NONE));
         if resp.clicked() {
             self.open_menu = if self.open_menu.as_deref() == Some(id) { None } else { Some(id.to_string()) };
         }
@@ -689,7 +693,8 @@ impl App {
         if let Some(j) = self.dropdown(ui, "ledmode", 655.0, 218.0, 174.0, MODES[mode as usize], &items) {
             self.set_key("LED_TYPE", j as i32);
         }
-        ui.painter().rect_stroke(self.rect(600.0, 267.0, 284.0, 243.0), 0.0, egui::Stroke::new(1.0, egui::Color32::from_gray(90)), egui::StrokeKind::Inside);
+        // The skin contains static swatches, slider rails and radio outlines.
+        ui.painter().rect_filled(self.rect(586., 263., 307., 264.), 0., egui::Color32::BLACK);
         if [1, 3, 4, 5].contains(&mode) {
             for i in 0..7 {
                 let x = 640.0 + i as f32 * 34.0;
@@ -702,33 +707,29 @@ impl App {
                     self.color_for = Some(("LED_USER".into(), i));
                     self.color_val = rgb;
                 }
-                let en = (self.p["CYC_7COL_EN"] >> i) & 1 == 1;
-                ui.painter().rect_filled(self.rect(x + 2.0, 318.0, 14.0, 14.0), 0.0,
-                    if en { egui::Color32::from_rgb(172, 0, 0) } else { egui::Color32::BLACK });
-                if ui.put(self.rect(x, 314.0, 20.0, 22.0), invisible_btn()).clicked() {
+                let mut en = (self.p["CYC_7COL_EN"] >> i) & 1 == 1;
+                if ui.put(self.rect(x, 314.0, 20.0, 22.0), egui::Checkbox::without_text(&mut en)).changed() {
                     let v = self.p["CYC_7COL_EN"] ^ (1 << i);
                     self.set_key("CYC_7COL_EN", v);
                 }
             }
         }
         if [2, 3, 4, 5].contains(&mode) {
-            self.label(ui, 612.0, 385.0, "Brightness", egui::Color32::WHITE);
-            if let Some(v) = self.slider(ui, 662.0, 385.0, 169.0, self.p["LED_BRIGHT"], 0, 6, true) {
+            self.label(ui, 637.0, 385.0, "Brightness", egui::Color32::WHITE);
+            if let Some(v) = self.slider(ui, 692.0, 385.0, 169.0, self.p["LED_BRIGHT"], 0, 6, true) {
                 self.set_key("LED_BRIGHT", v);
             }
         }
         if !matches!(mode, 2 | 9 | 12 | 13) {
-            self.label(ui, 612.0, 414.0, "Speed", egui::Color32::WHITE);
-            if let Some(v) = self.slider(ui, 662.0, 414.0, 169.0, self.p["LED_CYCTIME"], 0, 5, false) {
+            self.label(ui, 637.0, 414.0, "Speed", egui::Color32::WHITE);
+            if let Some(v) = self.slider(ui, 692.0, 414.0, 169.0, self.p["LED_CYCTIME"], 0, 5, false) {
                 self.set_key("LED_CYCTIME", v);
             }
         }
         if [3, 4, 5, 7].contains(&mode) {
-            let sym = if self.p["LED_FEATURE_SYMMETRY"] == 1 { "■ Symmetry" } else { "□ Symmetry" };
-            self.label(ui, 616.0, 449.0, sym, egui::Color32::WHITE);
-            if ui.put(self.rect(610.0, 436.0, 120.0, 26.0), invisible_btn()).clicked() {
-                let v = 1 - self.p["LED_FEATURE_SYMMETRY"];
-                self.set_key("LED_FEATURE_SYMMETRY", v);
+            let mut sym = self.p["LED_FEATURE_SYMMETRY"] == 1;
+            if ui.put(self.rect(610., 436., 120., 24.), egui::Checkbox::new(&mut sym, "Symmetry")).changed() {
+                self.set_key("LED_FEATURE_SYMMETRY", i32::from(sym));
             }
         }
         let directions = match mode { 3 => 4, 4 | 5 => 3, 7 | 10 => 2, _ => 0 };
@@ -736,9 +737,8 @@ impl App {
             let dirs = ["Clockwise", "Anti Clockwise", "Two way", "Overwrite"];
             let positions = [(616.0, 472.0), (756.0, 472.0), (616.0, 495.0), (756.0, 495.0)];
             for (d, (x, y)) in positions.iter().take(directions).enumerate() {
-                let mark = if self.p["LED_FEATURE_DIREC"] == d as i32 { "●" } else { "○" };
-                self.label(ui, *x, *y, &format!("{mark} {}", dirs[d]), egui::Color32::WHITE);
-                if ui.put(self.rect(x - 6.0, y - 12.0, 110.0, 24.0), invisible_btn()).clicked() {
+                let selected = self.p["LED_FEATURE_DIREC"] == d as i32;
+                if ui.put(self.rect(x - 6., y - 11., 120., 22.), egui::RadioButton::new(selected, dirs[d])).clicked() {
                     self.set_key("LED_FEATURE_DIREC", d as i32);
                 }
             }
