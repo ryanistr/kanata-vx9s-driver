@@ -353,7 +353,9 @@ impl App {
         let p = store.profiles[active].clone();
         let macros = load_macros(&dir.join("macros"));
         let mut app = App {
-            store, p, index: active, tab: 0, stage: 0, raw: None,
+            store, p, index: active,
+            tab: std::env::var("VX9S_TAB").ok().and_then(|v| v.parse::<usize>().ok()).map(|v| v.min(3)).unwrap_or(0),
+            stage: 0, raw: None,
             notice: String::new(), busy: false, rx: None,
             textures, open_menu: None, macros, macro_sel: 0,
             recording: false, shortcut_for: None, shortcut_key: String::new(),
@@ -526,7 +528,7 @@ impl App {
 
     fn dropdown(&mut self, ui: &mut egui::Ui, id: &str, x: f32, y: f32, w: f32, current: &str, items: &[String]) -> Option<usize> {
         let rect = self.rect(x, y, w, 34.0);
-        let resp = ui.put(rect, egui::Button::new(format!("{current}  ▾")));
+        let resp = ui.put(rect, egui::Button::new(format!("{current}  ▾")).min_size(rect.size()));
         if resp.clicked() {
             self.open_menu = if self.open_menu.as_deref() == Some(id) { None } else { Some(id.to_string()) };
         }
@@ -1136,8 +1138,15 @@ fn vk_to_hid(vk: i32) -> Option<u8> {
     })
 }
 
-fn invisible_btn() -> egui::Button<'static> {
-    egui::Button::new("").fill(egui::Color32::TRANSPARENT).stroke(egui::Stroke::NONE)
+struct Hit;
+impl egui::Widget for Hit {
+    fn ui(self, ui: &mut egui::Ui) -> egui::Response {
+        ui.allocate_exact_size(ui.available_size(), egui::Sense::click()).1
+    }
+}
+
+fn invisible_btn() -> Hit {
+    Hit
 }
 
 fn main() -> eframe::Result {
