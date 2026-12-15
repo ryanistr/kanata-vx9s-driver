@@ -327,7 +327,7 @@ pub fn encode(raw: &Blocks, changes: &Profile) -> Result<Blocks> {
         let new = changes[&format!("K{i}")];
         ensure!(new != 9, "Macro device assignment is not supported yet");
         let device = if new >= 4096 { 14 } else { ini_to_device(new).context("Unsupported button function")? };
-        ensure!(new < 4096 || media_usage(new).is_some() || ini_to_device(new).is_some(), "Unsupported button function");
+        ensure!(new >= 4096 || media_usage(new).is_some() || ini_to_device(new).is_some(), "Unsupported button function");
         if [23, 24, 25, 32].contains(&new) && media_usage(new).is_none() {
             bail!("Unsupported media function yet");
         }
