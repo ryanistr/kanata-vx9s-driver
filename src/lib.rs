@@ -725,14 +725,14 @@ mod tests {
         map.insert(4usize, (events.clone(), 0u8, 3u8));
         let out = encode_with_macros(&b, &p, &map).unwrap();
         assert_eq!(out[&8][4], 0x2d);
-        assert_eq!(&out[&200][0..10], &[0, 2, 0xff, 0, 0, 0, 0x04, 0, 0x0a, 0]);
+        assert_eq!(&read_entry(&out, 4).unwrap()[0..10], &[0, 2, 0xff, 0, 0, 0, 0x04, 0, 0x0a, 0]);
         assert_eq!(out[&1024].hex(), "0300bc193c190000");
         assert_eq!(out[&344][7], 0x03);
         let mut map = BTreeMap::new();
         map.insert(4usize, (events.clone(), 2u8, 1u8));
         let out = encode_with_macros(&b, &p, &map).unwrap();
         assert_eq!(out[&8][4], 0x2e);
-        assert_eq!(&out[&200][0..10], &[0, 0x82, 0xff, 0, 0, 0, 0x04, 0, 0x0a, 0]);
+        assert_eq!(&read_entry(&out, 4).unwrap()[0..10], &[0, 0x82, 0xff, 0, 0, 0, 0x04, 0, 0x0a, 0]);
         assert_eq!(out[&344][7], 0x83);
         let mut back = defaults();
         decode(&out, &mut back).unwrap();
@@ -744,7 +744,7 @@ mod tests {
         map.insert(4usize, (events, 1u8, 1u8));
         let out = encode_with_macros(&b, &p, &map).unwrap();
         assert_eq!(out[&8][4], 0x2d);
-        assert_eq!(&out[&200][0..10], &[0, 2, 0xff, 0, 0, 0, 0x84, 0, 0x0a, 0]);
+        assert_eq!(&read_entry(&out, 4).unwrap()[0..10], &[0, 2, 0xff, 0, 0, 0, 0x84, 0, 0x0a, 0]);
     }
     #[test]
     fn flow_params() {
