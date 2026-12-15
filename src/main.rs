@@ -18,7 +18,7 @@ const TABS: [&str; 4] = ["Base Setting", "Macro", "Advanced Setting", "LED Setti
 const TAB_FILES: [&str; 4] = ["main", "mac", "advanced", "led"];
 const EXTENDED: &[(i32, &str)] = &[
     (12, "Show Desktop"), (13, "Double Click"), (14, "Rapid Fire"), (15, "LED Loop"),
-    (16, "DPI +"), (17, "DPI -"), (19, "Office"), (20, "Game I"), (21, "Game II"), (22, "Game III"),
+    (16, "DPI +"), (17, "DPI -"), (18, "Fn"), (19, "Office"), (20, "Game I"), (21, "Game II"), (22, "Game III"),
     (23, "Browser"), (24, "Media Player"), (25, "Mail"), (26, "Volume Up"), (27, "Volume Down"),
     (28, "Previous Track"), (29, "Next Track"), (30, "Mute"), (31, "Play/Pause"), (32, "Calculator"),
     (33, "Copy"), (34, "Paste"), (35, "My Computer"), (36, "Undo"), (37, "Lock PC"),

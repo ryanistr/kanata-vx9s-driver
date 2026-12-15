@@ -15,7 +15,7 @@ const SLOTS: [usize; 6] = [0, 2, 1, 5, 4, 3];
 fn ini_to_device(v: i32) -> Option<u8> {
     Some(match v {
         1..=6 => v as u8,
-        12 => 7, 13 => 8, 14 => 9, 17 => 10, 16 => 11, 9 => 13, 10 => 14, 15 => 21,
+        12 => 7, 13 => 8, 14 => 9, 17 => 12, 16 => 11, 9 => 13, 10 => 14, 15 => 21, 18 => 20,
         19 => 23, 20 => 24, 21 => 25, 22 => 26,
         23..=32 => 15,
         _ => return None,
@@ -23,7 +23,7 @@ fn ini_to_device(v: i32) -> Option<u8> {
 }
 fn device_to_ini(d: u8) -> i32 {
     match d {
-        7 => 12, 8 => 13, 9 => 14, 10 => 17, 11 => 16, 21 => 15,
+        7 => 12, 8 => 13, 9 => 14, 12 => 17, 11 => 16, 21 => 15, 20 => 18,
         23 => 19, 24 => 20, 25 => 21, 26 => 22, 13 => 9,
         other => other as i32,
     }
@@ -716,6 +716,19 @@ mod tests {
         let mut back = defaults();
         decode(&out, &mut back).unwrap();
         assert_eq!(back["K4"], 26);
+        // Vendor writer mapper (0x42e32e): DPI- (17) -> device 12, Fn (18) -> device 20.
+        back.insert("K4".into(), 17);
+        let out = encode(&b, &back).unwrap();
+        assert_eq!(out[&8][4] & 31, 12);
+        let mut back2 = defaults();
+        decode(&out, &mut back2).unwrap();
+        assert_eq!(back2["K4"], 17);
+        back2.insert("K4".into(), 18);
+        let out = encode(&b, &back2).unwrap();
+        assert_eq!(out[&8][4] & 31, 20);
+        let mut back3 = defaults();
+        decode(&out, &mut back3).unwrap();
+        assert_eq!(back3["K4"], 18);
     }
     #[test]
     fn replacing_action_preserves_next_slot() {
