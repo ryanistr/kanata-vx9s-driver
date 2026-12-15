@@ -59,11 +59,11 @@ fn open_mouse() -> Result<hidapi::HidDevice> {
         if info.vendor_id() == 0x30fa && info.product_id() == 0x1040
             && info.usage_page() == 0xff01 && info.usage() == 1 && info.interface_number() == 1 {
             if found.is_some() { bail!("Connect one VX9S"); }
-            found = Some(info.path().to_path_buf());
+            found = Some(PathBuf::from(info.path().to_str().unwrap_or_default()));
         }
     }
     let path = found.context("Connect one VX9S")?;
-    api.open_path(&path)
+    api.open_path(&path).map_err(|e| anyhow::anyhow!("{e:?}"))
 }
 
 fn read_block(dev: &hidapi::HidDevice, address: u16) -> Result<[u8; 8]> {
@@ -141,7 +141,7 @@ fn apply_direct(expected: Blocks, changes: &Profile,
     }
     let target = encode_with_macros(&original, changes, macro_events)?;
     let dirty: Blocks = target.iter()
-        .filter(|(a, b)| *b != original.get(a).copied().unwrap_or([0; 8]))
+        .filter(|(a, b)| **b != original.get(a).copied().unwrap_or([0; 8]))
         .map(|(a, b)| (*a, *b)).collect();
     if dirty.is_empty() {
         return Ok(original);
@@ -195,8 +195,7 @@ struct MacroRec {
     record: Vec<u8>,
 }
 fn macro_name(record: &[u8]) -> String {
-    let bytes: Vec<u8> = record.iter().take(60).collect();
-    let units: Vec<u16> = bytes.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+    let units: Vec<u16> = record.iter().take(60).cloned().collect::<Vec<u8>>().chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
     let s: String = units.iter().take_while(|u| **u != 0).filter_map(|u| char::from_u32(*u as u32)).collect();
     if s.is_empty() { "Macro".to_string() } else { s }
 }
@@ -515,7 +514,7 @@ impl App {
         painter.line_segment([egui::Pos2::new(x, y), egui::Pos2::new(kx, y)], egui::Stroke::new(2.0, egui::Color32::RED));
         painter.circle_stroke(egui::Pos2::new(kx, y), 7.0, egui::Stroke::new(2.0, egui::Color32::RED));
         if resp.clicked() || resp.dragged() {
-            if let Some(pos) = resp.interact_pos() {
+            if let Some(pos) = ui.ctx().input(|i| i.pointer.interact_pos()) {
                 let f = ((pos.x - x) / w).clamp(0.0, 1.0);
                 let f = if inverted { 1.0 - f } else { f };
                 let v = lo + (f * (hi - lo) as f32).round() as i32;
@@ -879,7 +878,7 @@ impl App {
         self.textures[&key].clone()
     }
 
-    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+    fn update_impl(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         // Poll background worker.
         if let Some(rx) = &self.rx {
             match rx.try_recv() {
@@ -1010,7 +1009,7 @@ impl App {
             if let Ok(text) = std::fs::read_to_string(&path) {
                 if let Ok(mut p) = serde_json::from_str::<Profile>(&text) {
                     let mut merged = defaults();
-                    merged.extend(p.drain());
+                    merged.extend(p);
                     if validate(&merged).is_ok() {
                         self.p = merged;
                         self.stage = self.p["DPI_LEVEL"] as usize;
@@ -1120,6 +1119,12 @@ impl App {
     }
 }
 
+impl eframe::App for App {
+    fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        self.update_impl(ctx, frame)
+    }
+}
+
 fn vk_to_hid_pub(vk: i32) -> bool {
     vx9s_standalone::DPI.len() == 17 && (vk_to_hid(vk).is_some())
 }
@@ -1142,7 +1147,7 @@ fn main() -> eframe::Result {
     }
     let icon = {
         let img = image::load_from_memory(include_bytes!("../assets/vx9s.png"))
-            .map_err(|e| Box::<dyn std::error::Error>::from(e.to_string()))?.to_rgba8();
+            .expect("vx9s.png").to_rgba8();
         let (w, h) = img.dimensions();
         egui::IconData { rgba: img.into_raw(), width: w, height: h }
     };
