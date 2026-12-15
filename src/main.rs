@@ -1320,8 +1320,8 @@ impl App {
                                     if step.defined_color() {
                                         ui.label("Defined");
                                     } else {
-                                        let mut color = step.color.max(1);
-                                        if ui.add(egui::DragValue::new(&mut color).range(1..=255)).changed() {
+                                        let mut color = step.color;
+                                        if ui.add(egui::DragValue::new(&mut color).range(0..=255)).changed() {
                                             step.color = color;
                                         }
                                     }

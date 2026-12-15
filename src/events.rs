@@ -20,8 +20,10 @@ impl LedStep {
     pub fn duration_ms(self) -> u32 { u32::from(self.ticks) * 122 }
     pub fn defined_color(self) -> bool { matches!(self.effect, 6 | 7) }
     pub fn description(self) -> String {
-        let color = if self.defined_color() { "defined color".into() }
-            else { format!("color {}", self.color.max(1)) };
+        // Physically verified: color byte n (1..=7) selects LED user color n-1.
+        let color = if self.defined_color() || self.color == 0 { "defined color".into() }
+            else if self.color <= 7 { format!("LED user color {}", self.color) }
+            else { format!("color {}", self.color) };
         format!("Effect {}, {color}, {} ms", self.effect, self.duration_ms())
     }
 }
@@ -168,7 +170,11 @@ mod tests {
         assert_eq!(compile(&[event],1,1024).unwrap().0,
             [1,0,50,249,8,68,0,0,2,0,0,0,11,0,20,0,7,0,20,0,4,0,20,0]);
         let mut program = LedProgram::parse(&[2,4,5,6,9,3,10,1,7,0,20,99]).unwrap();
-        assert_eq!(program.steps[0].description(), "Effect 9, color 3, 1220 ms");
+        assert_eq!(program.steps[0].description(), "Effect 9, LED user color 3, 1220 ms");
+        assert_eq!(LedProgram::parse(&[1,0,0,0,9,0,10,0]).unwrap().steps[0].description(),
+            "Effect 9, defined color, 1220 ms");
+        assert_eq!(LedProgram::parse(&[1,0,0,0,9,8,10,0]).unwrap().steps[0].description(),
+            "Effect 9, color 8, 1220 ms");
         assert_eq!(program.steps[1].description(), "Effect 7, defined color, 2440 ms");
         program.steps[0].ticks = 2;
         program.steps[1].effect = 6;
