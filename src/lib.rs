@@ -69,7 +69,7 @@ fn write_bytes(out: &mut Blocks, start: u16, data: &[u8]) -> Result<()> {
 fn read_stream(out: &Blocks, start: u16, len: usize) -> Result<Vec<u8>> {
     let mut data = Vec::new();
     let mut a = start;
-    while (a - start) as usize < len {
+    while ((a - start) as usize) < len {
         data.extend_from_slice(block(out, a)?);
         a += 8;
     }
@@ -507,7 +507,7 @@ mod tests {
         assert_eq!(&out[&200][0..4], &[0, 0x82, 0xff, 0xb7]);
         assert_eq!(out[&1024].hex(), "010084e084060000");
         assert_eq!(out[&1032].hex(), "01009b047f001404");
-        assert_eq!(out[&110][0] | ((out[&110][1] as u16) << 8), 1040);
+        assert_eq!((out[&110][0] as u16) | ((out[&110][1] as u16) << 8), 1040);
         assert_eq!(out[&352][3], 8);
         let mut back = defaults();
         decode(&out, &mut back).unwrap();
