@@ -189,15 +189,10 @@ fn spi_set(code: u32, param: usize, value: usize) -> Result<()> {
 }
 
 // ---------- Macro DAT files ----------
-use vx9s_standalone::library::{Edit, Library, MacroRec};
+use vx9s_standalone::library::{Edit, Library, MacroRec, macro_name, shortcut_name, readable_group};
 use vx9s_standalone::events::{self, Event, DPI_VALUES, LED_BASE};
 const LED_PRESETS: [&str; 4] = ["0100000009030a01", "0100000008000100",
     "010000000b020100", "030000000b0014000700140004001400"];
-fn macro_name(record: &[u8]) -> String {
-    let units: Vec<u16> = record.iter().take(60).cloned().collect::<Vec<u8>>().chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
-    let s: String = units.iter().take_while(|u| **u != 0).filter_map(|u| char::from_u32(*u as u32)).collect();
-    if s.is_empty() { "Macro".to_string() } else { s }
-}
 fn rec_events(record: &[u8]) -> Vec<[u8; 8]> {
     let count = record.get(63).copied().unwrap_or(0) as usize;
     (0..count.min(255))
@@ -893,8 +888,11 @@ impl App {
         if ui.put(self.rect(750.0, 321.0, 220.0, 25.0), egui::Button::new("Import group")).clicked() {
             self.import_group();
         }
-        if ui.put(self.rect(750.0, 351.0, 220.0, 25.0), egui::Button::new("Export group")).clicked() {
-            self.export_group();
+        if ui.put(self.rect(750.0, 351.0, 130.0, 25.0), egui::Button::new("Export readable TXT")).clicked() {
+            self.export_group(true);
+        }
+        if ui.put(self.rect(885.0, 351.0, 85.0, 25.0), egui::Button::new("Export DAT")).clicked() {
+            self.export_group(false);
         }
         if self.event_row.is_some() && (edit || ui.put(self.rect(750.0, 381.0, 220.0, 25.0),
             egui::Button::new("Change Parameters")).clicked()) {
@@ -973,16 +971,25 @@ impl App {
         }
     }
 
-    fn export_group(&mut self) {
+    fn export_group(&mut self, readable: bool) {
         if let Some(rec) = self.macros.get(self.macro_sel) {
             let group = rec.group.clone();
-            if let Some(path) = rfd::FileDialog::new().set_file_name(format!("{group}.dat")).save_file() {
-                let recs: Vec<MacroRec> = self.macros.iter().filter(|m| m.group == group).cloned().collect();
-                let mut lines = vec!["[Init]".to_string(), "DAT_VER=3".to_string(), "[Macros]".to_string(), format!("macroNum={}", recs.len())];
-                for (i, r) in recs.iter().enumerate() {
-                    lines.push(format!("{i}={}", r.record.iter().map(|b| format!("{b:03}")).collect::<String>()));
-                }
-                let _ = std::fs::write(&path, lines.join("\r\n") + "\r\n");
+            let (label, ext) = if readable { ("Readable macro list", "txt") } else { ("Macro group", "dat") };
+            if let Some(path) = rfd::FileDialog::new().add_filter(label, &[ext]).set_file_name(format!("{group}.{ext}")).save_file() {
+                let content = if readable {
+                    readable_group(&group, &self.macros)
+                } else {
+                    let recs: Vec<_> = self.macros.iter().filter(|m| m.group == group).collect();
+                    let mut lines = vec!["[Init]".to_string(), "DAT_VER=3".to_string(), "[Macros]".to_string(), format!("macroNum={}", recs.len())];
+                    for (i, r) in recs.iter().enumerate() {
+                        lines.push(format!("{i}={}", r.record.iter().map(|b| format!("{b:03}")).collect::<String>()));
+                    }
+                    lines.join("\r\n") + "\r\n"
+                };
+                self.notice = match std::fs::write(&path, content) {
+                    Ok(()) => format!("Exported {}", path.file_name().unwrap_or_default().to_string_lossy()),
+                    Err(e) => format!("Export failed: {e}"),
+                };
             }
         }
     }
@@ -1381,16 +1388,6 @@ impl eframe::App for App {
     }
 }
 
-fn shortcut_name(vk: u8) -> String {
-    match vk {
-        0x70..=0x7b => format!("F{}", vk - 0x70 + 1),
-        13 => "Enter".into(), 27 => "Esc".into(), 8 => "Backspace".into(),
-        9 => "Tab".into(), 32 => "Space".into(),
-        37 => "Left".into(), 38 => "Up".into(), 39 => "Right".into(), 40 => "Down".into(),
-        _ if vk.is_ascii_alphanumeric() => (vk as char).to_string(),
-        _ => format!("VK{vk}"),
-    }
-}
 fn shortcut_vk(text: &str) -> Option<i32> {
     (0..=255).find(|&vk| vx9s_standalone::vk_to_hid(vk).is_some()
         && shortcut_name(vk as u8).eq_ignore_ascii_case(text.trim()))

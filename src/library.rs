@@ -9,6 +9,72 @@ pub struct MacroRec {
     pub record: Vec<u8>,
 }
 
+pub fn macro_name(record: &[u8]) -> String {
+    let units: Vec<_> = record[..60].chunks_exact(2)
+        .map(|c| u16::from_le_bytes([c[0], c[1]])).take_while(|&u| u != 0).collect();
+    if units.is_empty() { "Macro".into() } else { String::from_utf16_lossy(&units) }
+}
+
+pub fn shortcut_name(vk: u8) -> String {
+    match vk {
+        0x70..=0x7b => format!("F{}", vk - 0x70 + 1),
+        13 => "Enter".into(), 27 => "Esc".into(), 8 => "Backspace".into(),
+        9 => "Tab".into(), 32 => "Space".into(),
+        37 => "Left".into(), 38 => "Up".into(), 39 => "Right".into(), 40 => "Down".into(),
+        16 => "Shift".into(), 17 => "Ctrl".into(), 18 => "Alt".into(), 91 => "Win".into(),
+        240 => "Left mouse button".into(), 241 => "Right mouse button".into(),
+        242 => "Middle mouse button".into(),
+        _ if vk.is_ascii_digit() || vk.is_ascii_uppercase() => (vk as char).to_string(),
+        _ => format!("VK {vk}"),
+    }
+}
+
+pub fn readable_group(group: &str, macros: &[MacroRec]) -> String {
+    use crate::events::{coordinates, Event, DPI_VALUES};
+    let rows: Vec<_> = macros.iter().filter(|m| m.group == group).collect();
+    let mut lines = vec![format!("group = {group}"), format!("macro_count = {}", rows.len())];
+    for (i, m) in rows.into_iter().enumerate() {
+        let r = &m.record;
+        let playback = match r[60] {
+            0 if r[61] <= 1 => "Play once".into(),
+            0 => format!("Repeat {} times", r[61]),
+            1 => "Toggle until pressed again".into(),
+            2 => "Repeat while held".into(),
+            mode => format!("Unknown mode {mode}"),
+        };
+        lines.extend([String::new(), format!("[macro_{}]", i + 1),
+            format!("name = {}", macro_name(r).replace(['\r', '\n'], " ")),
+            format!("playback = {playback}"), format!("step_count = {}", r[63])]);
+        for (j, row) in r[81..].chunks_exact(8).take(r[63] as usize).enumerate() {
+            let e: [u8; 8] = row.try_into().unwrap();
+            let action = match (e[0], e[1]) {
+                (1, k) => format!("Press {}", shortcut_name(k)),
+                (2, k) => format!("Release {}", shortcut_name(k)),
+                (3..=6, 246) => {
+                    let (x,y) = coordinates(&e);
+                    format!("Move mouse X={x:+}, Y={y:+}")
+                }
+                (9, 248) => DPI_VALUES.get(e[2].wrapping_sub(1) as usize)
+                    .map(|v| format!("Set DPI to {v}")).unwrap_or_else(|| format!("DPI code {}",e[2])),
+                (10, 248) => "Restore previous DPI".into(),
+                (13..=15, 249) => match Event::read(r,e) {
+                    Ok(ev) => {
+                        let steps = ev.led[4..].chunks_exact(4).enumerate()
+                            .map(|(n,s)| format!("step {}: {}, {}, {}, {}", n+1,s[0],s[1],s[2],s[3]))
+                            .collect::<Vec<_>>().join("; ");
+                        format!("LED mode {} ({steps})", e[0]-12)
+                    }
+                    Err(_) => "Invalid LED parameters".into(),
+                },
+                (t,k) => format!("Unknown event type {t}, code {k}"),
+            };
+            lines.push(format!("key_{} = {action} | delay = {} ms", j + 1, u16::from_le_bytes([e[6],e[7]])));
+        }
+    }
+    lines.push(String::new());
+    lines.join("\r\n")
+}
+
 impl MacroRec {
     pub fn blank(group: &str) -> Self {
         let mut record = vec![0; 2621];
@@ -122,6 +188,23 @@ impl Library {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn readable_export_keeps_group_order_and_numbers_steps() {
+        let mut a = MacroRec::blank("Office");
+        a.record[61] = 3;
+        a.record[63] = 3;
+        a.record[81..105].copy_from_slice(&[1,0x39,0,0,0,0,44,1, 2,0x39,0,0,0,0,10,0, 4,246,5,0,2,0,20,0]);
+        let mut b = MacroRec::blank("Office");
+        b.record[60] = 2;
+        b.record[63] = 1;
+        b.record[81..89].copy_from_slice(&[9,248,5,0,0,0,50,0]);
+        let text = readable_group("Office", &[a, MacroRec::blank("Other"), b]);
+        assert!(text.starts_with("group = Office\r\nmacro_count = 2\r\n\r\n[macro_1]"));
+        assert!(text.contains("playback = Repeat 3 times"));
+        assert!(text.contains("key_1 = Press 9 | delay = 300 ms\r\nkey_2 = Release 9"));
+        assert!(text.contains("key_3 = Move mouse X=-5, Y=+2"));
+        assert!(text.contains("[macro_2]\r\nname = New\r\nplayback = Repeat while held\r\nstep_count = 1\r\nkey_1 = Set DPI to 1000"));
+    }
     #[test]
     fn groups_survive_restart_and_keep_saved_and_pending_assignments() {
         let store = Store::default();
