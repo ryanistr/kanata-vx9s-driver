@@ -27,7 +27,11 @@ fn device_to_ini(d: u8) -> i32 {
     }
 }
 fn media_usage(v: i32) -> Option<u16> {
-    Some(match v { 26 => 0xE9, 27 => 0xEA, 28 => 0xB6, 29 => 0xB5, 30 => 0xE2, 31 => 0xCD, _ => return None })
+    Some(match v {
+        23 => 0x0223, 24 => 0x0183, 25 => 0x018A, 26 => 0xE9, 27 => 0xEA,
+        28 => 0xB6, 29 => 0xB5, 30 => 0xE2, 31 => 0xCD, 32 => 0x0192,
+        _ => return None,
+    })
 }
 fn vk_to_hid(vk: i32) -> Option<u8> {
     Some(match vk {
@@ -178,18 +182,22 @@ fn apply_action(out: &mut Blocks, values: &Profile, i: usize, slot: usize, new: 
     let old = values[&format!("K{i}")];
     let was_action = media_usage(old).is_some() || old >= 4096 || old == 9;
     if was_action && new != old {
+        let old_entry = read_entry(out, slot);
         write_bytes(out, addr, &[0u8; 16])?;
         if old >= 4096 && new < 4096 {
             remove_stream(out, 8)?;
-            if let Some(b) = out.get_mut(&352) { b[3] &= !8; }
+            if let Some(b) = out.get_mut(&352) { b[3] = b[3].saturating_sub(8); }
         } else if old == 9 {
-            let prev = out.get(&352).map(|b| b[3] as usize).unwrap_or(0);
+            let prev = match old_entry {
+                Some(e) if e[6] == 0x84 => ((e[1] as usize + 1) * 2 + 7) / 8 * 8,
+                _ => 0,
+            };
             remove_stream(out, prev)?;
-            if let Some(b) = out.get_mut(&352) { b[3] = 0; }
+            if let Some(b) = out.get_mut(&352) { b[3] = b[3].saturating_sub(prev as u8); }
         }
     }
     if let Some(usage) = media_usage(new) {
-        let entry = [0, 0, 0xff, (usage & 0xff) as u8, (usage >> 8) as u8, 0, 4, 0, 0x80, 0];
+        let entry = [0, 0, 0xff, (usage & 0xff) as u8, (usage >> 8) as u8, 0, 4, 0];
         write_bytes(out, addr, &entry)?;
     } else if new >= 4096 {
         let mods = (new >> 8) & 15;
@@ -200,14 +208,34 @@ fn apply_action(out: &mut Blocks, values: &Profile, i: usize, slot: usize, new: 
         ensure!(usages.len() <= 3, "Shortcut uses at most two modifiers");
         let entry = [0, 0x80 | usages.len() as u8, 0xff, 0xb7, 0, 0, 4, 0, 0x80, 0, 0, 0];
         write_bytes(out, addr, &entry)?;
-        shortcut_table(out, Some(&usages), false, was_action)?;
+        if old >= 4096 {
+            shortcut_table(out, Some(&usages), false, true)?;
+        } else {
+            let mut e1024 = [0u8; 8];
+            e1024[0] = 1;
+            for (j, u) in usages.iter().enumerate() {
+                e1024[2 + 2 * j] = 0x84;
+                e1024[3 + 2 * j] = *u;
+            }
+            insert_stream(out, &e1024)?;
+            if let Some(b) = out.get_mut(&352) { b[3] = b[3].saturating_add(8); }
+        }
     } else if new == 9 {
         let (events, cycle) = macro_events.get(&slot).context("Macro events not supplied")?;
+        if old == 9 {
+            let prev = match read_entry(out, slot) {
+                Some(e) if e[6] == 0x84 => ((e[1] as usize + 1) * 2 + 7) / 8 * 8,
+                _ => 0,
+            };
+            remove_stream(out, prev)?;
+            if let Some(b) = out.get_mut(&352) { b[3] = b[3].saturating_sub(prev as u8); }
+        }
         let (body, last_index) = compile_macro(events)?;
+        ensure!(body.len() <= 255, "Macro body too large");
         let entry = [0, last_index as u8, 0xff, 0, 0, 0, 0x84, 0, *cycle, 0, 0, 0, 0, 0, 0, 0];
         write_bytes(out, addr, &entry)?;
         insert_stream(out, &body)?;
-        if let Some(b) = out.get_mut(&352) { b[3] = body.len() as u8; }
+        if let Some(b) = out.get_mut(&352) { b[3] = b[3].saturating_add(body.len() as u8); }
     }
     Ok(())
 }
@@ -215,7 +243,7 @@ fn decode_media(raw: &Blocks, slot: usize) -> i32 {
     if let Some(entry) = read_entry(raw, slot) {
         if entry[2] == 0xff {
             let usage = entry[3] as u16 | ((entry[4] as u16) << 8);
-            for k in [26, 27, 28, 29, 30, 31] {
+            for k in [23, 24, 25, 26, 27, 28, 29, 30, 31, 32] {
                 if media_usage(k) == Some(usage) { return k; }
             }
         }
@@ -418,11 +446,7 @@ pub fn encode_with_macros(raw: &Blocks, changes: &Profile,
     decode(raw, &mut current)?;
     let mut out: Blocks = raw.clone();
     validate(changes)?;
-    let desired_actions = (0..6).filter(|i| {
-        let v = changes[&format!("K{i}")];
-        media_usage(v).is_some() || v >= 4096 || v == 9
-    }).count();
-    ensure!(desired_actions <= 1, "Multiple media/shortcut/macro assignments are not supported yet");
+    let mut changed_slots: Vec<(usize, usize, i32)> = Vec::new();
     for (i, &slot) in SLOTS.iter().enumerate() {
         let new = changes[&format!("K{i}")];
         let device = if new >= 4096 { 14 } else { ini_to_device(new).context("Unsupported button function")? };
@@ -432,8 +456,9 @@ pub fn encode_with_macros(raw: &Blocks, changes: &Profile,
         }
         let b = out.get_mut(&8).unwrap();
         b[slot] = (b[slot] & 0xe0) | device;
-        if !(new == 9 && current[&format!("K{i}")] == 9) {
-            apply_action(&mut out, &current, i, slot, new, macro_events)?;
+        if changes[&format!("K{i}")] != current[&format!("K{i}")]
+            || (new == 9 && changes[&format!("MACRO{i}")] != current[&format!("MACRO{i}")]) {
+            changed_slots.push((slot, i, new));
         }
         let code = CODES[changes[&format!("DPI_SET{i}")] as usize];
         let shift = 4 - 4 * (i % 2);
@@ -443,6 +468,12 @@ pub fn encode_with_macros(raw: &Blocks, changes: &Profile,
         b[3] = (b[3] & !(1 << i)) | ((code >> 4) << i);
         let b = out.get_mut(&24).unwrap();
         b[1] = (b[1] & !(1 << i)) | ((changes[&format!("DPI_SET_EN{i}")] as u8) << i);
+    }
+    changed_slots.sort();
+    for (slot, i, new) in changed_slots {
+        if !(new == 9 && current[&format!("K{i}")] == 9 && changes[&format!("MACRO{i}")] == current[&format!("MACRO{i}")]) {
+            apply_action(&mut out, &current, i, slot, new, macro_events)?;
+        }
     }
     {
         let b = out.get_mut(&24).unwrap();
