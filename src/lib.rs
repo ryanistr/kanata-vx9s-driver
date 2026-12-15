@@ -770,6 +770,43 @@ mod tests {
         assert_eq!(p, back);
     }
     #[test]
+    fn advanced_macro_after_shortcut_matches_vendor_before_and_after_removal() {
+        let b = base();
+        let mut p = defaults();
+        decode(&b, &mut p).unwrap();
+        p.insert("K5".into(), 0x1143);
+        p.insert("K4".into(), 9);
+        p.insert("MACRO4".into(), 0);
+        let mut r = library::MacroRec::blank("Mixed").record;
+        let tables = &mut r[events::LED_BASE..];
+        tables[..12].copy_from_slice(&[2,0,0,0,9,3,10,1,8,0,1,0]);
+        tables[68..76].copy_from_slice(events::LED_PRESETS[2]);
+        let steps = [
+            [3,246,5,0,44,1,250,0], [9,248,5,0,0,0,128,0],
+            [10,248,0,0,0,0,127,0], [14,249,0,0,0,0,50,0], [15,249,1,0,0,0,50,0],
+        ].map(|dat| events::Event::read(&r,dat).unwrap());
+        let specs = MacroMap::from([(4,(steps.to_vec(),0,1))]);
+        let first = encode_with_macros(&b,&p,&specs).unwrap();
+        // Original x86 event writer at 1032, following the captured Ctrl+C body.
+        assert_eq!(first[&1024].hex(), "010084e084060000");
+        let expected = [
+            "01007bf6fbffd4fe","7f0081f805007f00","7ff8000032f92844","32f9388400000000",
+            "0100000009030a01","0800010000000000","000000000b020100",
+        ];
+        for (i, bytes) in expected.iter().enumerate() {
+            assert_eq!(first[&(1032 + i as u16 * 8)].hex(), *bytes);
+        }
+        assert_eq!(first[&1088], TERMINATOR);
+        assert_eq!(read_entry(&first,4).unwrap()[1],7);
+        p.insert("K5".into(),4);
+        let moved = encode(&first,&p).unwrap();
+        // Independent vendor output at 1024: only the two absolute addresses move.
+        assert_eq!(moved[&1040].hex(),"7ff8000032f92044");
+        assert_eq!(moved[&1048].hex(),"32f9308400000000");
+        assert_eq!(moved[&1080], TERMINATOR);
+        assert_eq!(moved, encode_with_macros(&b,&p,&specs).unwrap());
+    }
+    #[test]
     fn mixed_actions_move_led_tables_and_preserve_hold() {
         let b = base();
         let mut p = defaults();
