@@ -98,56 +98,18 @@ fn adjust_tails(out: &mut Blocks, delta: i32) {
     }
     if out.contains_key(&120) { let v = word(out, 120, 1) + delta; set_word(out, 120, 1, v); }
 }
-fn shortcut_table(out: &mut Blocks, usages: Option<&[u8]>, remove: bool, replace: bool) -> Result<()> {
-    let mut stream = read_stream(out, 1024, 48)?;
-    let term: [u8; 8] = [0x01, 0x00, 0x9b, 0x04, 0x7f, 0x00, 0x14, 0x04];
-    let idx = stream.windows(8).position(|w| w == term).context("1024 terminator not found")?;
-    if replace {
-        let mut entry = [0u8; 8];
-        entry[0] = 1;
-        for (j, u) in usages.unwrap_or(&[]).iter().enumerate() {
-            entry[2 + 2 * j] = 0x84;
-            entry[3 + 2 * j] = *u;
-        }
-        stream[0..8].copy_from_slice(&entry);
-        return write_bytes(out, 1024, &stream);
-    }
-    if remove {
-        if idx >= 8 {
-            let tail = stream[stream.len() - 8..].to_vec();
-            stream.drain(0..8);
-            stream.extend_from_slice(&tail);
-            adjust_tails(out, -8);
-            if let Some(b) = out.get_mut(&352) { b[3] &= !8; }
-        }
-    } else {
-        let mut entry = vec![0u8; 8];
-        entry[0] = 1;
-        for (j, u) in usages.unwrap_or(&[]).iter().enumerate() {
-            entry[2 + 2 * j] = 0x84;
-            entry[3 + 2 * j] = *u;
-        }
-        let mut next = entry;
-        next.extend_from_slice(&stream);
-        next.truncate(48);
-        stream = next;
-        adjust_tails(out, 8);
-        if let Some(b) = out.get_mut(&352) { b[3] |= 8; }
-    }
-    write_bytes(out, 1024, &stream)
+fn action_address(entry: &[u8]) -> Result<u16> {
+    let addr = u16::from_le_bytes([entry[5], entry[6] & 0x3f]);
+    ensure!((1024..1280).contains(&addr) && addr % 8 == 0, "Invalid action address");
+    Ok(addr)
 }
 const TERMINATOR: [u8; 8] = [1, 0, 0x9b, 4, 0x7f, 0, 0x14, 4];
 fn stream_bytes(out: &Blocks) -> Result<(Vec<u8>, usize)> {
-    let mut data = Vec::new();
-    let mut addr = 1024u16;
-    while let Some(b) = out.get(&addr) {
-        data.extend_from_slice(b);
-        if let Some(idx) = data.windows(8).position(|w| w == TERMINATOR) {
-            return Ok((data[..idx + 8].to_vec(), idx));
-        }
-        addr += 8;
-    }
-    bail!("1024 action table terminator not found")
+    let len = block(out, 352)?[3] as usize;
+    ensure!(len % 8 == 0, "Invalid action length");
+    let data = read_stream(out, 1024, len + 8)?;
+    ensure!(data[len..] == TERMINATOR, "Missing action terminator");
+    Ok((data, len))
 }
 fn insert_stream(out: &mut Blocks, body: &[u8]) -> Result<()> {
     let (stream, idx) = stream_bytes(out)?;
@@ -184,38 +146,29 @@ fn remove_stream(out: &mut Blocks, length: usize) -> Result<()> {
 pub type MacroSpec = (Vec<events::Event>, u8, u8);
 pub type MacroMap = BTreeMap<usize, MacroSpec>;
 
-fn previous_macro_size(out: &Blocks, entry: Option<[u8; 16]>) -> Result<usize> {
-    let e = entry.context("Missing macro entry")?;
-    let (_, end) = stream_bytes(out)?;
-    let start = u16::from_le_bytes([e[5], e[6] & 0x3f]) as usize;
-    ensure!(start >= 1024 && start < 1024 + end, "Invalid macro address");
-    // Inline XY/DPI arguments and LED tables are not part of the event count.
-    for slot in 0..6 {
-        if let Some(other) = read_entry(out, slot) {
-            let addr = u16::from_le_bytes([other[5], other[6] & 0x3f]) as usize;
-            ensure!(addr <= start || addr >= 1024 + end, "Remove later macro assignments first");
+fn relocate_macro(body: &mut [u8], count: usize, old: usize, new: usize) -> Result<()> {
+    let mut pos = 2;
+    for _ in 0..count {
+        let code = *body.get(pos + 1).context("Truncated macro")?;
+        pos += 2;
+        if code == 0xf9 {
+            let pair = body.get(pos..pos+2).context("Missing LED pointer")?;
+            let ptr = u16::from_le_bytes([pair[0], pair[1]]) as usize;
+            let rel = (ptr & 0x3fff).checked_sub(old).context("Invalid LED address")?;
+            ensure!(rel < body.len() && rel % 8 == 0, "LED table outside macro");
+            let moved = (ptr & 0xc000) | (new + rel);
+            body[pos..pos+2].copy_from_slice(&(moved as u16).to_le_bytes());
         }
+        pos += match code { 0xf6 => 4, 0xf8 | 0xf9 => 2, _ => 0 };
+        ensure!(pos <= body.len(), "Truncated macro parameters");
     }
-    Ok(1024 + end - start)
+    Ok(())
 }
 
-fn apply_action(out: &mut Blocks, values: &Profile, i: usize, slot: usize, new: i32,
+fn apply_action(out: &mut Blocks, slot: usize, new: i32,
                 macro_events: &MacroMap) -> Result<()> {
     let addr = entry_addr(slot);
-    let old = values[&format!("K{i}")];
-    let was_action = media_usage(old).is_some() || old >= 4096 || old == 9;
-    if was_action && new != old {
-        let old_entry = read_entry(out, slot);
-        write_bytes(out, addr, &[0u8; 10])?;
-        if old >= 4096 && new < 4096 {
-            remove_stream(out, 8)?;
-            if let Some(b) = out.get_mut(&352) { b[3] = b[3].saturating_sub(8); }
-        } else if old == 9 {
-            let prev = previous_macro_size(out, old_entry)?;
-            remove_stream(out, prev)?;
-            if let Some(b) = out.get_mut(&352) { b[3] = b[3].saturating_sub(prev as u8); }
-        }
-    }
+    write_bytes(out, addr, &[0; 10])?;
     if let Some(usage) = media_usage(new) {
         let entry = [0, 0, 0xff, (usage & 0xff) as u8, (usage >> 8) as u8, 0, 4, 0];
         write_bytes(out, addr, &entry)?;
@@ -226,29 +179,22 @@ fn apply_action(out: &mut Blocks, values: &Profile, i: usize, slot: usize, new: 
         let mut usages: Vec<u8> = (0..4).filter(|b| (mods >> b) & 1 == 1).map(|b| 0xE0 + b as u8).collect();
         usages.push(hid);
         ensure!(usages.len() <= 3, "Shortcut uses at most two modifiers");
-        let entry = [0, 0x80 | usages.len() as u8, 0xff, 0xb7, 0, 0, 4, 0, 0x80, 0];
+        let offset = block(out, 352)?[3];
+        ensure!(offset <= 240, "Action table full");
+        let entry = [0, 0x80 | usages.len() as u8, 0xff, 0xb7, 0, offset, 4, 0, 0x80, 0];
         write_bytes(out, addr, &entry)?;
-        if old >= 4096 {
-            shortcut_table(out, Some(&usages), false, true)?;
-        } else {
-            let mut e1024 = [0u8; 8];
-            e1024[0] = 1;
-            for (j, u) in usages.iter().enumerate() {
-                e1024[2 + 2 * j] = 0x84;
-                e1024[3 + 2 * j] = *u;
-            }
-            insert_stream(out, &e1024)?;
-            if let Some(b) = out.get_mut(&352) { b[3] = b[3].saturating_add(8); }
+        let mut body = [0u8; 8];
+        body[0] = 1;
+        for (j, u) in usages.iter().enumerate() {
+            body[2 + 2 * j] = 0x84;
+            body[3 + 2 * j] = *u;
         }
+        insert_stream(out, &body)?;
+        out.get_mut(&352).unwrap()[3] += 8;
     } else if new == 9 {
         let (events, mode, times) = macro_events.get(&slot).context("Macro events not supplied")?;
         ensure!(*mode <= 2, "Unsupported macro playback mode");
         let hold = *mode == 2;
-        if old == 9 {
-            let prev = previous_macro_size(out, read_entry(out, slot))?;
-            remove_stream(out, prev)?;
-            if let Some(b) = out.get_mut(&352) { b[3] = b[3].saturating_sub(prev as u8); }
-        }
         let count = if *mode == 0 { (*times).max(1) } else { 1 };
         let (_, offset) = stream_bytes(out)?;
         let (body, last_index) = events::compile(events, count, 1024 + offset)?;
@@ -272,8 +218,11 @@ fn decode_media(raw: &Blocks, slot: usize) -> i32 {
     }
     26
 }
-fn decode_shortcut(raw: &Blocks) -> i32 {
-    let Some(entry) = raw.get(&1024) else { return 4096 };
+fn decode_shortcut(raw: &Blocks, slot: usize) -> Result<i32> {
+    let metadata = read_entry(raw, slot).context("Missing shortcut entry")?;
+    let addr = action_address(&metadata)?;
+    ensure!(addr < 1024 + block(raw,352)?[3] as u16, "Shortcut outside action table");
+    let entry = block(raw, addr)?;
     let mut usages = Vec::new();
     for j in (2..8).step_by(2) {
         if entry[j] == 0x84 && entry[j + 1] != 0 { usages.push(entry[j + 1]); }
@@ -282,7 +231,9 @@ fn decode_shortcut(raw: &Blocks) -> i32 {
     for b in 0..4 { if usages.contains(&(0xE0 + b)) { mods |= 1 << b; } }
     let keys: Vec<u8> = usages.iter().copied().filter(|u| !(0xE0..=0xE3).contains(u)).collect();
     let vk = keys.last().map(|u| hid_to_vk(*u)).unwrap_or(0);
-    4096 | (mods << 8) | vk
+    ensure!(vk != 0 && keys.len() == 1 && usages.len() == (metadata[1] & 127) as usize,
+        "Invalid shortcut body");
+    Ok(4096 | (mods << 8) | vk)
 }
 
 pub type Profile = BTreeMap<String, i32>;
@@ -391,7 +342,7 @@ pub fn decode(raw: &Blocks, p: &mut Profile) -> Result<()> {
         p.insert(format!("LED_REACT_TYPE{i}"), (b8[slot] >> 6) as i32);
         let kv = if device == 15 { decode_media(raw, slot) }
             else if device == 14 {
-                if read_entry(raw, slot).is_some_and(|e| e[3] == 0xb7) { decode_shortcut(raw) } else { 9 }
+                if read_entry(raw, slot).is_some_and(|e| e[3] == 0xb7) { decode_shortcut(raw, slot)? } else { 9 }
             }
             else { device_to_ini(device) };
         p.insert(format!("K{i}"), kv);
@@ -499,9 +450,51 @@ pub fn encode_with_macros(raw: &Blocks, changes: &Profile,
         let b = out.get_mut(&24).unwrap();
         b[1] = (b[1] & !(1 << i)) | ((changes[&format!("DPI_SET_EN{i}")] as u8) << i);
     }
-    changed_slots.sort();
-    for (slot, i, new) in changed_slots {
-        apply_action(&mut out, &current, i, slot, new, macro_events)?;
+    let has_body = |v: i32| v == 9 || v >= 4096;
+    let rebuild = changed_slots.iter().any(|&(_, i, new)|
+        has_body(new) || has_body(current[&format!("K{i}")]));
+    for &(slot, i, new) in &changed_slots {
+        if !has_body(new) && (media_usage(new).is_some() || media_usage(current[&format!("K{i}")]).is_some()
+            || has_body(current[&format!("K{i}")])) {
+            apply_action(&mut out, slot, new, macro_events)?;
+        }
+    }
+    if rebuild {
+        let (original, len) = stream_bytes(raw)?;
+        let mut starts = BTreeMap::new();
+        for (i, &slot) in SLOTS.iter().enumerate() {
+            if has_body(current[&format!("K{i}")]) {
+                let entry = read_entry(raw, slot).context("Missing action metadata")?;
+                let start = (action_address(&entry)? - 1024) as usize;
+                ensure!(start < len && starts.insert(start, slot).is_none(), "Overlapping or invalid action bodies");
+            }
+        }
+        ensure!(len == 0 || starts.contains_key(&0), "Unrecognized action stream");
+        remove_stream(&mut out, len)?;
+        out.get_mut(&352).unwrap()[3] = 0;
+        // Repack once in hardware slot order. Preserve macros not supplied by the caller.
+        for slot in 0..6 {
+            let i = SLOTS.iter().position(|&s| s == slot).unwrap();
+            let new = changes[&format!("K{i}")];
+            if !has_body(new) { continue; }
+            if new == 9 && !macro_events.contains_key(&slot) && current[&format!("K{i}")] == 9 {
+                let mut e = read_entry(raw, slot).context("Missing macro metadata")?;
+                let start = (action_address(&e)? - 1024) as usize;
+                let end = starts.range(start+1..).next().map_or(len, |(&n,_)| n);
+                let mut body = original[start..end].to_vec();
+                let offset = out[&352][3] as usize;
+                ensure!(offset + body.len() <= 255, "Action table full");
+                relocate_macro(&mut body, (e[1] & 127) as usize, 1024 + start, 1024 + offset)?;
+                e[5] = offset as u8;
+                write_bytes(&mut out, entry_addr(slot), &e[..10])?;
+                insert_stream(&mut out, &body)?;
+                out.get_mut(&352).unwrap()[3] += body.len() as u8;
+            } else {
+                apply_action(&mut out, slot, new, macro_events)?;
+            }
+        }
+        let last = 1072.max(1024 + out[&352][3] as u16);
+        out.retain(|&addr, _| addr <= last || addr >= 2048);
     }
     {
         let b = out.get_mut(&24).unwrap();
@@ -718,6 +711,71 @@ mod tests {
         assert_eq!(out[&8], [1, 0x82, 0x43, 0x64, 0x24, 0xe6, 0, 0]);
         p.retain(|k, _| !k.starts_with("LED_REACT_"));
         assert_eq!(encode(&out, &p).unwrap(), out);
+    }
+    #[test]
+    fn simultaneous_shortcuts_replace_and_remove_by_slot() {
+        let b = base();
+        let mut p = defaults();
+        decode(&b, &mut p).unwrap();
+        p.insert("K5".into(), 0x1143);
+        p.insert("K4".into(), 0x1156);
+        p.insert("K3".into(), 0x137b);
+        let first = encode(&b, &p).unwrap();
+        assert_eq!(first[&1024].hex(), "010084e084060000");
+        assert_eq!(first[&1032].hex(), "010084e084190000");
+        assert_eq!(first[&1040].hex(), "010084e084e18445");
+        let mut back = defaults();
+        decode(&first, &mut back).unwrap();
+        assert_eq!(back, p);
+        back.insert("K4".into(), 0x1441);
+        let second = encode(&first, &back).unwrap();
+        assert_eq!(first[&1024], second[&1024]);
+        assert_eq!(first[&1040], second[&1040]);
+        assert_eq!(second[&1032].hex(), "010084e284040000");
+        back.insert("K5".into(), 4);
+        let third = encode(&second, &back).unwrap();
+        assert_eq!(third[&1024], second[&1032]);
+        assert_eq!(third[&1032], second[&1040]);
+        assert_eq!(third[&1040], TERMINATOR);
+        assert_eq!(third[&352][3], 16);
+        decode(&third, &mut p).unwrap();
+        assert_eq!(p, back);
+    }
+    #[test]
+    fn mixed_actions_move_led_tables_and_preserve_hold() {
+        let b = base();
+        let mut p = defaults();
+        decode(&b,&mut p).unwrap();
+        for i in [4,3] {
+            p.insert(format!("K{i}"),9);
+            p.insert(format!("MACRO{i}"),0);
+        }
+        p.insert("K5".into(),0x1143);
+        let mut r = library::MacroRec::blank("Test").record;
+        r[events::LED_BASE..events::LED_BASE+8].copy_from_slice(&[1,0,0,0,9,3,10,1]);
+        let led = events::Event::read(&r,[14,249,0,0,0,0,50,0]).unwrap();
+        let key = events::Event::read(&r,[1,65,0,0,0,0,10,0]).unwrap();
+        let mut specs = MacroMap::from([(4,(vec![led],1,1)),(5,(vec![key],2,1))]);
+        let first = encode_with_macros(&b,&p,&specs).unwrap();
+        assert_eq!(first[&1032].hex(),"010032f910440000");
+        assert_eq!(read_entry(&first,5).unwrap()[5],24);
+        p.insert("K5".into(),4);
+        let moved = encode(&first,&p).unwrap();
+        assert_eq!(moved[&1024].hex(),"010032f908440000");
+        assert_eq!(moved[&1032],first[&1040]);
+        assert_eq!(moved[&1040],first[&1048]);
+        assert_eq!(read_entry(&moved,5).unwrap()[5],16);
+        assert_eq!(moved[&8][5],0x2e);
+        specs.get_mut(&4).unwrap().0[0].dat[6..].copy_from_slice(&500u16.to_le_bytes());
+        let resized = encode_with_macros(&moved,&p,&specs).unwrap();
+        assert_eq!(resized[&1048],first[&1048]);
+        assert_eq!(read_entry(&resized,5).unwrap()[5],24);
+        p.insert("K4".into(),0x1156);
+        let replaced = encode(&resized,&p).unwrap();
+        assert_eq!(replaced[&1032],first[&1048]);
+        assert_eq!(replaced[&1040],TERMINATOR);
+        assert_eq!(read_entry(&replaced,5).unwrap()[5],8);
+        assert_eq!(decode_shortcut(&replaced,4).unwrap(),0x1156);
     }
     #[test]
     fn shortcut_ctrl_c() {

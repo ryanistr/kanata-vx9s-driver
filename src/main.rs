@@ -88,15 +88,12 @@ fn snapshot(dev: &hidapi::HidDevice) -> Result<Blocks> {
     for a in addrs {
         out.insert(a, read_block(dev, a)?);
     }
-    let mut addr = 1024u16;
-    while addr < 2048 {
+    let end = 1024 + out[&352][3] as u16;
+    if end % 8 != 0 { bail!("Invalid action table length"); }
+    for addr in (1024..=end.max(1072)).step_by(8) {
         out.insert(addr, read_block(dev, addr)?);
-        let stream: Vec<u8> = (1024..=addr).step_by(8).flat_map(|a| out[&a]).collect();
-        if addr >= 1072 && stream.windows(8).any(|w| w == TERMINATOR) {
-            break;
-        }
-        addr += 8;
     }
+    if out[&end] != TERMINATOR { bail!("Invalid action table terminator"); }
     Ok(out)
 }
 
