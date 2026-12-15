@@ -237,6 +237,10 @@ fn decode_shortcut(raw: &Blocks, slot: usize) -> Result<i32> {
 }
 
 pub type Profile = BTreeMap<String, i32>;
+
+// Vendor picker (0x423f80) and preview (0x416b75) use inverted 4-bit channels.
+pub fn device_channel(rgb: u8) -> i32 { i32::from((255 - rgb) >> 4) }
+pub fn display_channel(raw: i32) -> u8 { 255 - 16 * raw.clamp(0, 15) as u8 }
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Store {
     pub active: usize,
@@ -711,6 +715,30 @@ mod tests {
         assert_eq!(out[&8], [1, 0x82, 0x43, 0x64, 0x24, 0xe6, 0, 0]);
         p.retain(|k, _| !k.starts_with("LED_REACT_"));
         assert_eq!(encode(&out, &p).unwrap(), out);
+    }
+    #[test]
+    fn vendor_colors_match_mode3_capture_and_round_trip() {
+        for rgb in 0..=255u8 {
+            assert_eq!(display_channel(device_channel(rgb)), rgb | 15);
+        }
+        let mut b = base();
+        b.get_mut(&24).unwrap()[4] = 0xb0;
+        let mut p = defaults();
+        decode(&b, &mut p).unwrap();
+        let colors = [[255,239,15],[15,127,255],[255,15,127],[15,255,79],
+                      [255,15,15],[15,255,255],[127,15,255]];
+        for (i, rgb) in colors.into_iter().enumerate() {
+            for (c,v) in ['R','G','B'].into_iter().zip(rgb) {
+                let k = format!("LED_USER{i}_{c}");
+                assert_eq!(display_channel(p[&k]), v);
+                p.insert(k, device_channel(v));
+            }
+        }
+        p.insert("DPI0_R".into(), device_channel(0));
+        let out = encode(&b, &p).unwrap();
+        assert_eq!(out[&32][0], 0x0f);
+        assert_eq!(out[&32][1..], b[&32][1..]);
+        for addr in [40,48,56] { assert_eq!(out[&addr], b[&addr]); }
     }
     #[test]
     fn simultaneous_shortcuts_replace_and_remove_by_slot() {

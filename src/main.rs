@@ -240,6 +240,7 @@ fn load_macros(folder: &std::path::Path) -> Vec<MacroRec> {
     out
 }
 const DELAY_EDITOR: u8 = 16;
+use vx9s_standalone::{device_channel, display_channel};
 fn describe_event(e: &[u8; 8]) -> String {
     let ms = u16::from_le_bytes([e[6], e[7]]);
     match e[1] {
@@ -648,7 +649,6 @@ impl App {
             self.label(ui, x + w + 46.0, y, &suffix, egui::Color32::WHITE);
         }
         self.label(ui, 610.0, 337.0, "DPI Control", egui::Color32::WHITE);
-        let colors = ["red", "lime", "blue", "yellow", "magenta", "white"];
         for i in 0..6 {
             let x = 587.0 + (i as f32 * 56.4).round();
             let en_key = format!("DPI_SET_EN{i}");
@@ -663,11 +663,10 @@ impl App {
             let col = if self.stage == i { egui::Color32::from_rgb(0, 191, 255) } else { egui::Color32::WHITE };
             self.label(ui, x, 408.0, &val.to_string(), col);
             let rgb = egui::Color32::from_rgb(
-                (self.p[&format!("DPI{i}_R")] * 17) as u8,
-                (self.p[&format!("DPI{i}_G")] * 17) as u8,
-                (self.p[&format!("DPI{i}_B")] * 17) as u8);
+                display_channel(self.p[&format!("DPI{i}_R")]),
+                display_channel(self.p[&format!("DPI{i}_G")]),
+                display_channel(self.p[&format!("DPI{i}_B")]));
             ui.painter().rect_filled(self.rect(x - 13.0, 428.0, 26.0, 5.0), 0.0, rgb);
-            let _ = colors[i];
             if ui.put(self.rect(x - 25.0, 394.0, 51.0, 43.0), invisible_btn()).clicked() {
                 self.stage = i;
                 self.set_key("DPI_LEVEL", i as i32);
@@ -695,9 +694,9 @@ impl App {
             for i in 0..7 {
                 let x = 640.0 + i as f32 * 34.0;
                 let rgb = egui::Color32::from_rgb(
-                    (self.p[&format!("LED_USER{i}_R")] * 17) as u8,
-                    (self.p[&format!("LED_USER{i}_G")] * 17) as u8,
-                    (self.p[&format!("LED_USER{i}_B")] * 17) as u8);
+                    display_channel(self.p[&format!("LED_USER{i}_R")]),
+                    display_channel(self.p[&format!("LED_USER{i}_G")]),
+                    display_channel(self.p[&format!("LED_USER{i}_B")]));
                 ui.painter().rect_filled(self.rect(x, 282.0, 20.0, 20.0), 0.0, rgb);
                 if ui.put(self.rect(x, 282.0, 20.0, 20.0), invisible_btn()).clicked() {
                     self.color_for = Some(("LED_USER".into(), i));
@@ -718,7 +717,7 @@ impl App {
                 self.set_key("LED_BRIGHT", v);
             }
         }
-        if mode != 2 && mode != 12 && mode != 13 {
+        if !matches!(mode, 2 | 9 | 12 | 13) {
             self.label(ui, 612.0, 414.0, "Speed", egui::Color32::WHITE);
             if let Some(v) = self.slider(ui, 662.0, 414.0, 169.0, self.p["LED_CYCTIME"], 0, 5, false) {
                 self.set_key("LED_CYCTIME", v);
@@ -731,10 +730,12 @@ impl App {
                 let v = 1 - self.p["LED_FEATURE_SYMMETRY"];
                 self.set_key("LED_FEATURE_SYMMETRY", v);
             }
+        }
+        let directions = match mode { 3 => 4, 4 | 5 => 3, 7 | 10 => 2, _ => 0 };
+        if directions > 0 {
             let dirs = ["Clockwise", "Anti Clockwise", "Two way", "Overwrite"];
             let positions = [(616.0, 472.0), (756.0, 472.0), (616.0, 495.0), (756.0, 495.0)];
-            for (d, (x, y)) in positions.iter().enumerate() {
-                if mode != 3 && d == 3 { continue; }
+            for (d, (x, y)) in positions.iter().take(directions).enumerate() {
                 let mark = if self.p["LED_FEATURE_DIREC"] == d as i32 { "●" } else { "○" };
                 self.label(ui, *x, *y, &format!("{mark} {}", dirs[d]), egui::Color32::WHITE);
                 if ui.put(self.rect(x - 6.0, y - 12.0, 110.0, 24.0), invisible_btn()).clicked() {
@@ -1213,9 +1214,9 @@ impl App {
             });
             if apply {
                 let c = self.color_val;
-                self.p.insert(format!("{prefix}{idx}_R"), (c.r() as i32 + 8) / 17);
-                self.p.insert(format!("{prefix}{idx}_G"), (c.g() as i32 + 8) / 17);
-                self.p.insert(format!("{prefix}{idx}_B"), (c.b() as i32 + 8) / 17);
+                self.p.insert(format!("{prefix}{idx}_R"), device_channel(c.r()));
+                self.p.insert(format!("{prefix}{idx}_G"), device_channel(c.g()));
+                self.p.insert(format!("{prefix}{idx}_B"), device_channel(c.b()));
                 self.color_for = None;
             }
             if close { self.color_for = None; }
