@@ -490,23 +490,6 @@ pub fn encode_with_macros(raw: &Blocks, changes: &Profile,
             apply_action(&mut out, &current, i, slot, new, macro_events)?;
         }
     }
-    // Block 344 bit 7 marks a profile containing hold-to-repeat macros.
-    {
-        let mut hold = false;
-        if let Some(b8) = out.get(&8) {
-            for slot in 0..6 {
-                if let Some(e) = read_entry(&out, slot) {
-                    if (b8[slot] & 0x1f) == 14 && e[1] & 0x80 != 0 && e[3] != 0xb7
-                        && (e[6] == 0x04 || e[6] == 0x84) {
-                        hold = true;
-                    }
-                }
-            }
-        }
-        if let Some(b) = out.get_mut(&344) {
-            b[7] = (b[7] & 0x7f) | if hold { 0x80 } else { 0 };
-        }
-    }
     {
         let b = out.get_mut(&24).unwrap();
         ensure!((0..6).contains(&(changes["DPI_LEVEL"])), "DPI_LEVEL");
@@ -733,7 +716,7 @@ mod tests {
         let out = encode_with_macros(&b, &p, &map).unwrap();
         assert_eq!(out[&8][4], 0x2e);
         assert_eq!(&read_entry(&out, 4).unwrap()[0..10], &[0, 0x82, 0xff, 0, 0, 0, 0x04, 0, 0x0a, 0]);
-        assert_eq!(out[&344][7], 0x83);
+        assert_eq!(out[&344][7], 0x03);
         let mut back = defaults();
         decode(&out, &mut back).unwrap();
         assert_eq!(back["K4"], 9);
