@@ -359,6 +359,9 @@ pub fn decode(raw: &Blocks, p: &mut Profile) -> Result<()> {
             else if device == 14 { decode_shortcut(raw) }
             else { device_to_ini(device) };
         p.insert(format!("K{i}"), kv);
+        if kv == 9 && p[&format!("MACRO{i}")] < 0 {
+            p.insert(format!("MACRO{i}"), 0);
+        }
         let low = (b16[5 + i / 2] >> (4 - 4 * (i % 2))) & 15;
         let code = low | (((b16[3] >> i) & 1) << 4);
         let level = CODES.iter().position(|v| *v == code).context("Unknown DPI code")?;
