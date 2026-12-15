@@ -47,6 +47,10 @@ pub fn readable_group(group: &str, macros: &[MacroRec]) -> String {
             format!("playback = {playback}"), format!("step_count = {}", r[63])]);
         for (j, row) in r[81..].chunks_exact(8).take(r[63] as usize).enumerate() {
             let e: [u8; 8] = row.try_into().unwrap();
+            if e[1] == 0 {
+                lines.push(format!("key_{} = Wait {} ms", j + 1, u16::from_le_bytes([e[6], e[7]])));
+                continue;
+            }
             let action = match (e[0], e[1]) {
                 (1, k) => format!("Press {}", shortcut_name(k)),
                 (2, k) => format!("Release {}", shortcut_name(k)),
@@ -94,7 +98,7 @@ pub struct Library {
 }
 
 #[derive(Clone, Copy, PartialEq)]
-pub enum Edit { Create, Rename, Delete, Reset, Add }
+pub enum Edit { Create, Rename, RenameMacro, Delete, Reset, Add }
 
 impl Library {
     pub fn save(&self, dir: &Path) -> Result<()> {
@@ -130,6 +134,18 @@ impl Library {
         let group = self.macros.get(selected).context("Select a macro")?.group.clone();
         let name = name.trim();
         match op {
+            Edit::RenameMacro => {
+                ensure!(!name.is_empty() && !name.chars().any(char::is_control)
+                    && name.encode_utf16().count() <= 29, "Enter a macro name (1–29 UTF-16 units)");
+                ensure!(!self.macros.iter().enumerate().any(|(i,m)| i != selected && m.group == group
+                    && macro_name(&m.record).to_lowercase() == name.to_lowercase()), "Macro name already in use");
+                let field = &mut self.macros[selected].record[..60];
+                field.fill(0);
+                for (dst, unit) in field.chunks_exact_mut(2).zip(name.encode_utf16()) {
+                    dst.copy_from_slice(&unit.to_le_bytes());
+                }
+                return Ok(selected);
+            }
             Edit::Create => return self.append_group(name, vec![MacroRec::blank(name).record]),
             Edit::Add => {
                 ensure!(self.macros.len() < 256, "Maximum 256 macros");
@@ -188,6 +204,29 @@ impl Library {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn rename_and_delay_survive_reload_without_rebinding() {
+        let mut m = MacroRec::blank("Office");
+        m.record[63] = 1;
+        m.record[81..89].copy_from_slice(&crate::events::delay(250));
+        m.record[crate::events::LED_BASE] = 1;
+        let mut lib = Library { store: Store::default(), macros: vec![MacroRec::blank("Office"),m.clone()] };
+        let mut draft = crate::defaults();
+        draft.insert("K4".into(),9);
+        draft.insert("MACRO4".into(),1);
+        lib.store.profiles[2] = draft.clone();
+        for bad in [" ", "new", "1234567890123456789012345678😀"] {
+            assert!(lib.edit(&mut draft,1,Edit::RenameMacro,bad).is_err());
+        }
+        assert_eq!(lib.edit(&mut draft,1,Edit::RenameMacro,"Pause ⏱").unwrap(),1);
+        let saved: Library = serde_json::from_slice(&serde_json::to_vec(&lib).unwrap()).unwrap();
+        assert_eq!(saved.store.profiles[2], draft);
+        assert_eq!(draft["MACRO4"],1);
+        assert_eq!(macro_name(&saved.macros[0].record),"New");
+        assert_eq!(macro_name(&saved.macros[1].record),"Pause ⏱");
+        assert_eq!(saved.macros[1].record[60..],m.record[60..]);
+        assert!(readable_group("Office",&saved.macros).contains("key_1 = Wait 250 ms"));
+    }
     #[test]
     fn readable_export_keeps_group_order_and_numbers_steps() {
         let mut a = MacroRec::blank("Office");

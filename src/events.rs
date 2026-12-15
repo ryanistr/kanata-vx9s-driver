@@ -1,6 +1,10 @@
 use anyhow::{ensure, Context, Result};
 
 pub const LED_BASE: usize = 81 + 275 * 8;
+pub fn delay(ms: u16) -> [u8; 8] {
+    let [lo, hi] = ms.to_le_bytes();
+    [0, 0, 0, 0, 0, 0, lo, hi]
+}
 pub const DPI_VALUES: [u16; 15] = [200,400,600,800,1000,1200,1600,1600,2000,2000,2400,2400,3200,4000,4800];
 
 #[derive(Clone, Debug)]
@@ -56,6 +60,8 @@ pub fn compile(events: &[Event], count: u8, address: usize) -> Result<(Vec<u8>, 
         instructions += 1 + ticks as usize;
         ensure!(instructions <= 127, "Too many macro instructions");
         match (e[0], e[1]) {
+            // Vendor 0x434e15: a zero device code waits regardless of the action byte.
+            (_, 0) => body.extend([time, 0]),
             (3..=6, 0xf6) => {
                 let (x, y) = coordinates(&e);
                 body.extend([time, 0xf6]);
@@ -101,6 +107,20 @@ pub fn compile(events: &[Event], count: u8, address: usize) -> Result<(Vec<u8>, 
 mod tests {
     use super::*;
     use crate::library::MacroRec;
+    #[test]
+    fn standalone_delay_matches_vendor_writer() {
+        let steps = [[1,65,0,0,0,0,10,0], delay(250), [2,65,0,0,0,0,10,0]]
+            .map(|e| Event::read(&[], e).unwrap());
+        let (bytes, count) = compile(&steps, 1, 1024).unwrap();
+        assert_eq!(bytes, [1,0,138,4,123,0,127,0,10,4,0,0,0,0,0,0]);
+        assert_eq!(count, 4);
+        for ms in [1,127,128,254,255,10000] {
+            let (bytes, count) = compile(&[Event::read(&[],delay(ms)).unwrap()],1,1024).unwrap();
+            let waits = &bytes[2..2+count*2];
+            assert!(waits.chunks_exact(2).all(|p| p[1] == 0 && (1..=127).contains(&p[0])));
+            assert_eq!(waits.iter().map(|&v| v as u16).sum::<u16>(), ms);
+        }
+    }
     #[test]
     fn vendor_dat_xy_and_mouse_capture() {
         // Installed DAT record 0; F0 -> F1 verified in MouseDownUp HID capture.

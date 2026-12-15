@@ -241,9 +241,11 @@ fn load_macros(folder: &std::path::Path) -> Vec<MacroRec> {
     }
     out
 }
+const DELAY_EDITOR: u8 = 16;
 fn describe_event(e: &[u8; 8]) -> String {
     let ms = u16::from_le_bytes([e[6], e[7]]);
     match e[1] {
+        0 => return format!("Wait {ms} ms"),
         246 => {
             let (x,y) = events::coordinates(e);
             return format!("XY {x}, {y} · {ms} ms");
@@ -874,11 +876,16 @@ impl App {
         }
         self.label(ui, 858.0, 303.0, "Macro editor", egui::Color32::WHITE);
         for (row, (op, title)) in [(Edit::Create, "New group"), (Edit::Rename, "Rename group"),
-            (Edit::Delete, "Delete group"), (Edit::Reset, "Reset all groups")].into_iter().enumerate() {
+            (Edit::Delete, "Delete group"), (Edit::Reset, "Reset all groups"),
+            (Edit::RenameMacro, "Rename macro")].into_iter().enumerate() {
             if ui.put(self.rect(750., 411. + row as f32 * 30., 220., 25.), egui::Button::new(title)).clicked() && !self.busy {
                 self.recording = false;
                 self.insert_for = None;
-                let name = if op == Edit::Create { String::new() } else { self.macros[self.macro_sel].group.clone() };
+                let name = match op {
+                    Edit::Create => String::new(),
+                    Edit::RenameMacro => macro_name(&self.macros[self.macro_sel].record),
+                    _ => self.macros[self.macro_sel].group.clone(),
+                };
                 self.group_dialog = Some((op, self.macro_sel, name));
             }
         }
@@ -913,7 +920,7 @@ impl App {
             let Some(row) = self.event_row else { return };
             let e = rec_events(&self.macros[self.macro_sel].record)[row];
             self.event_position = 3;
-            self.event_action = e[0];
+            self.event_action = if e[1] == 0 { DELAY_EDITOR } else { e[0] };
             if e[1] == 246 { self.motion = events::coordinates(&e); }
             if e[1] == 248 { self.dpi_code = e[2].clamp(1,15); }
             if e[1] == 249 {
@@ -1166,9 +1173,10 @@ impl App {
             egui::Modal::new(egui::Id::new("group_dialog")).show(ctx, |ui| {
                 ui.heading(match op {
                     Edit::Create => "New group", Edit::Rename => "Rename group",
+                    Edit::RenameMacro => "Rename macro",
                     Edit::Delete => "Delete group", _ => "Reset all groups",
                 });
-                if matches!(op, Edit::Create | Edit::Rename) {
+                if matches!(op, Edit::Create | Edit::Rename | Edit::RenameMacro) {
                     ui.text_edit_singleline(&mut name);
                 } else {
                     if op == Edit::Delete { ui.label(format!("Group: {name}")); }
@@ -1251,13 +1259,15 @@ impl App {
                     });
                 }
                 ui.horizontal(|ui| {
-                    for (label, first, last) in [("Key / mouse", 0, 2), ("XY", 3, 6), ("DPI", 9, 10), ("LED", 13, 15)] {
+                    for (label, first, last) in [("Key / mouse", 0, 2), ("XY", 3, 6), ("DPI", 9, 10), ("LED", 13, 15),
+                        ("Delay", DELAY_EDITOR, DELAY_EDITOR)] {
                         if ui.selectable_label((first..=last).contains(&self.event_action), label).clicked() {
                             self.event_action = if editing && first == 0 { 1 } else { first };
                         }
                     }
                 });
                 match self.event_action {
+                    DELAY_EDITOR => { ui.label("Wait without sending a key or mouse action (1–10000 ms)."); }
                     3..=6 => {
                         ui.horizontal(|ui| {
                             ui.label("X");
@@ -1306,7 +1316,9 @@ impl App {
                     ui.text_edit_singleline(&mut self.insert_delay);
                 });
                 ui.horizontal(|ui| {
-                    if ui.button(if editing { "Save" } else { "Insert" }).clicked() { apply = true; }
+                    let valid = self.event_action != DELAY_EDITOR || self.insert_delay.trim().parse::<u16>()
+                        .is_ok_and(|ms| (1..=10000).contains(&ms));
+                    if ui.add_enabled(valid, egui::Button::new(if editing { "Save" } else { "Insert" })).clicked() { apply = true; }
                     if ui.button("Cancel").clicked() { close = true; }
                 });
             });
@@ -1327,6 +1339,7 @@ impl App {
                         if pos > evs.len() || (editing && pos == evs.len()) { return; }
                         if !editing && evs.len() >= 255 { self.notice = "Limit: 255 events".into(); return; }
                         let mut e = match self.event_action {
+                            DELAY_EDITOR => events::delay(delay),
                             3..=6 => events::xy(self.motion.0, self.motion.1),
                             9 => [9,248,self.dpi_code,0,0,0,0,0],
                             10 => [10,248,0,0,0,0,0,0],
