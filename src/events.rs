@@ -1,6 +1,56 @@
 use anyhow::{ensure, Context, Result};
 
 pub const LED_BASE: usize = 81 + 275 * 8;
+// CFG_LED rows from the installed utility. The last byte of each step and
+// bytes 1..3 of the header are not labelled by the vendor display routine.
+pub const LED_PRESETS: [&[u8]; 4] = [
+    &[1,0,0,0,9,3,10,1], &[1,0,0,0,8,0,1,0], &[1,0,0,0,11,2,1,0],
+    &[3,0,0,0,11,0,20,0,7,0,20,0,4,0,20,0],
+];
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LedStep {
+    pub effect: u8,
+    pub color: u8,
+    pub ticks: u8,
+    extra: u8,
+}
+
+impl LedStep {
+    pub fn duration_ms(self) -> u32 { u32::from(self.ticks) * 122 }
+    pub fn defined_color(self) -> bool { matches!(self.effect, 6 | 7) }
+    pub fn description(self) -> String {
+        let color = if self.defined_color() { "defined color".into() }
+            else { format!("color {}", self.color.max(1)) };
+        format!("Effect {}, {color}, {} ms", self.effect, self.duration_ms())
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct LedProgram {
+    header: [u8; 3],
+    pub steps: Vec<LedStep>,
+}
+
+impl LedProgram {
+    pub fn parse(data: &[u8]) -> Result<Self> {
+        ensure!(!data.is_empty() && (1..=16).contains(&data[0])
+            && data.len() == 4 + 4 * usize::from(data[0]), "Invalid LED program");
+        let steps = data[4..].chunks_exact(4).map(|s| LedStep {
+            effect: s[0], color: s[1], ticks: s[2], extra: s[3],
+        }).collect();
+        Ok(Self { header: [data[1],data[2],data[3]], steps })
+    }
+    pub fn bytes(&self) -> Result<Vec<u8>> {
+        ensure!((1..=16).contains(&self.steps.len()), "LED requires 1–16 steps");
+        let mut data = vec![self.steps.len() as u8];
+        data.extend(self.header);
+        for step in &self.steps {
+            data.extend([step.effect,step.color,step.ticks,step.extra]);
+        }
+        Ok(data)
+    }
+}
 pub fn delay(ms: u16) -> [u8; 8] {
     let [lo, hi] = ms.to_le_bytes();
     [0, 0, 0, 0, 0, 0, lo, hi]
@@ -107,6 +157,28 @@ pub fn compile(events: &[Event], count: u8, address: usize) -> Result<(Vec<u8>, 
 mod tests {
     use super::*;
     use crate::library::MacroRec;
+    #[test]
+    fn led_editor_round_trips_vendor_presets_and_reserved_bytes() {
+        for preset in LED_PRESETS {
+            assert_eq!(LedProgram::parse(preset).unwrap().bytes().unwrap(), preset);
+        }
+        let event = Event { dat: [14,249,0,0,0,0,50,0],
+            led: LedProgram::parse(LED_PRESETS[3]).unwrap().bytes().unwrap() };
+        // Vendor x86 writer with the three-step CFG_LED preset at address 1024.
+        assert_eq!(compile(&[event],1,1024).unwrap().0,
+            [1,0,50,249,8,68,0,0,2,0,0,0,11,0,20,0,7,0,20,0,4,0,20,0]);
+        let mut program = LedProgram::parse(&[2,4,5,6,9,3,10,1,7,0,20,99]).unwrap();
+        assert_eq!(program.steps[0].description(), "Effect 9, color 3, 1220 ms");
+        assert_eq!(program.steps[1].description(), "Effect 7, defined color, 2440 ms");
+        program.steps[0].ticks = 2;
+        program.steps[1].effect = 6;
+        assert_eq!(program.bytes().unwrap(), [2,4,5,6,9,3,2,1,6,0,20,99]);
+        program.steps.resize(16, program.steps[0]);
+        assert_eq!(program.bytes().unwrap().len(),68);
+        program.steps.push(program.steps[0]);
+        assert!(program.bytes().is_err());
+        assert!(LedProgram::parse(&[2,0,0,0,9,3,10,1]).is_err());
+    }
     #[test]
     fn standalone_delay_matches_vendor_writer() {
         let steps = [[1,65,0,0,0,0,10,0], delay(250), [2,65,0,0,0,0,10,0]]

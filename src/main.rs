@@ -187,9 +187,7 @@ fn spi_set(code: u32, param: usize, value: usize) -> Result<()> {
 
 // ---------- Macro DAT files ----------
 use vx9s_standalone::library::{Edit, Library, MacroRec, macro_name, shortcut_name, readable_group};
-use vx9s_standalone::events::{self, Event, DPI_VALUES, LED_BASE};
-const LED_PRESETS: [&str; 4] = ["0100000009030a01", "0100000008000100",
-    "010000000b020100", "030000000b0014000700140004001400"];
+use vx9s_standalone::events::{self, Event, DPI_VALUES, LED_BASE, LED_PRESETS, LedProgram};
 fn rec_events(record: &[u8]) -> Vec<[u8; 8]> {
     let count = record.get(63).copied().unwrap_or(0) as usize;
     (0..count.min(255))
@@ -308,7 +306,7 @@ struct App {
     event_action: u8,
     motion: (i16, i16),
     dpi_code: u8,
-    led_params: String,
+    led_params: LedProgram,
     event_position: u8,
     insert_key: String,
     insert_delay: String,
@@ -368,7 +366,7 @@ impl App {
             textures, open_menu: None, macros, macro_sel: 0, group_dialog: None,
             recording: false, shortcut_for: None, shortcut_key: String::new(),
             event_row: None, event_action: 0, event_position: 0,
-            motion: (0,0), dpi_code: 1, led_params: LED_PRESETS[0].into(),
+            motion: (0,0), dpi_code: 1, led_params: LedProgram::parse(LED_PRESETS[0]).unwrap(),
             shortcut_mods: [false; 4], insert_for: None, insert_key: String::new(), insert_delay: "50".into(),
             color_for: None, color_val: egui::Color32::WHITE,
         };
@@ -806,8 +804,16 @@ impl App {
                                         });
                                     }
                                 } else {
-                                    for e in &events {
-                                        ui.label(e.iter().map(|b| format!("{b:02X}")).collect::<Vec<_>>().join(" "));
+                                    ui.strong("LED parameters");
+                                    for (index, e) in events.iter().enumerate().filter(|(_, e)| e[1] == 249) {
+                                        ui.label(format!("Event {} · LED mode {}", index+1, e[0].saturating_sub(12)));
+                                        match Event::read(&rec.record, *e).and_then(|ev| LedProgram::parse(&ev.led)) {
+                                            Ok(program) => for step in program.steps {
+                                                ui.label(step.description());
+                                            },
+                                            Err(_) => { ui.label("Invalid LED parameters"); }
+                                        }
+                                        ui.separator();
                                     }
                                 }
                             }
@@ -912,7 +918,7 @@ impl App {
         self.event_action = 0;
         self.motion = (0,0);
         self.dpi_code = 1;
-        self.led_params = LED_PRESETS[0].into();
+        self.led_params = LedProgram::parse(LED_PRESETS[0]).unwrap();
         self.event_position = if self.event_row.is_some() { 1 } else { 0 };
         self.insert_key.clear();
         self.insert_delay = "50".into();
@@ -925,7 +931,7 @@ impl App {
             if e[1] == 248 { self.dpi_code = e[2].clamp(1,15); }
             if e[1] == 249 {
                 if let Ok(event) = Event::read(&self.macros[self.macro_sel].record, e) {
-                    self.led_params = event.led.iter().map(|b| format!("{b:02x}")).collect();
+                    self.led_params = LedProgram::parse(&event.led).expect("validated LED event");
                 }
             }
             self.insert_key = e[1].to_string();
@@ -1293,11 +1299,43 @@ impl App {
                         });
                         ui.horizontal(|ui| {
                             for (i, preset) in LED_PRESETS.iter().enumerate() {
-                                if ui.button(format!("Preset {}", i + 1)).clicked() { self.led_params = preset.to_string(); }
+                                if ui.button(format!("Preset {}", i + 1)).clicked() {
+                                    self.led_params = LedProgram::parse(preset).unwrap();
+                                }
                             }
                         });
-                        ui.label("LED parameters (hex): header + 1–16 steps");
-                        ui.text_edit_singleline(&mut self.led_params);
+                        let steps = &mut self.led_params.steps;
+                        let len = steps.len();
+                        let mut remove = None;
+                        ui.label("Time is adjustable in 122 ms increments.");
+                        egui::ScrollArea::vertical().max_height(240.).show(ui, |ui| {
+                            egui::Grid::new("led_steps").striped(true).show(ui, |ui| {
+                                for label in ["Step", "Effect", "Color", "Time", ""] { ui.strong(label); }
+                                ui.end_row();
+                                for (i, step) in steps.iter_mut().enumerate() {
+                                    ui.label((i+1).to_string());
+                                    ui.add(egui::DragValue::new(&mut step.effect).range(0..=11).clamp_existing_to_range(false));
+                                    if step.defined_color() {
+                                        ui.label("Defined");
+                                    } else {
+                                        let mut color = step.color.max(1);
+                                        if ui.add(egui::DragValue::new(&mut color).range(1..=255)).changed() {
+                                            step.color = color;
+                                        }
+                                    }
+                                    let mut ms = step.duration_ms();
+                                    if ui.add(egui::DragValue::new(&mut ms).range(0..=31110).speed(122.).suffix(" ms")).changed() {
+                                        step.ticks = ((ms + 61) / 122) as u8;
+                                    }
+                                    if ui.add_enabled(len > 1, egui::Button::new("Remove")).clicked() { remove = Some(i); }
+                                    ui.end_row();
+                                }
+                            });
+                        });
+                        if let Some(i) = remove { steps.remove(i); }
+                        if ui.add_enabled(steps.len() < 16, egui::Button::new("Add step")).clicked() {
+                            steps.push(*steps.last().unwrap());
+                        }
                     }
                     _ => {
                 ui.horizontal(|ui| {
@@ -1348,14 +1386,7 @@ impl App {
                                     (!editing || j != pos) && old[1] == 249 && old[2] == s)) else {
                                     self.notice = "Maximum five LED tables".into(); return;
                                 };
-                                let text = self.led_params.trim();
-                                if !text.bytes().all(|b| b.is_ascii_hexdigit()) || text.len() % 2 != 0 || !(16..=136).contains(&text.len()) {
-                                    self.notice = "Invalid LED parameter bytes".into(); return;
-                                }
-                                let bytes: Vec<_> = (0..text.len()).step_by(2).map(|i| u8::from_str_radix(&text[i..i+2],16).unwrap()).collect();
-                                if bytes.len() != 4 + 4 * bytes[0] as usize {
-                                    self.notice = "LED step count does not match data".into(); return;
-                                }
+                                let bytes = self.led_params.bytes().expect("editor limits LED step count");
                                 let start = LED_BASE + 68 * slot as usize;
                                 rec.record[start..start+68].fill(0);
                                 rec.record[start..start+bytes.len()].copy_from_slice(&bytes);

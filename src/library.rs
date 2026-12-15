@@ -63,8 +63,9 @@ pub fn readable_group(group: &str, macros: &[MacroRec]) -> String {
                 (10, 248) => "Restore previous DPI".into(),
                 (13..=15, 249) => match Event::read(r,e) {
                     Ok(ev) => {
-                        let steps = ev.led[4..].chunks_exact(4).enumerate()
-                            .map(|(n,s)| format!("step {}: {}, {}, {}, {}", n+1,s[0],s[1],s[2],s[3]))
+                        let program = crate::events::LedProgram::parse(&ev.led).expect("validated LED event");
+                        let steps = program.steps.iter().enumerate()
+                            .map(|(n,s)| format!("step {}: {}", n+1,s.description()))
                             .collect::<Vec<_>>().join("; ");
                         format!("LED mode {} ({steps})", e[0]-12)
                     }
