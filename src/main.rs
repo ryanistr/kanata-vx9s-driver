@@ -716,7 +716,7 @@ impl App {
                 self.set_key("LED_BRIGHT", v);
             }
         }
-        if mode != 2 && mode != 13 {
+        if mode != 2 && mode != 12 && mode != 13 {
             self.label(ui, 612.0, 414.0, "Speed", egui::Color32::WHITE);
             if let Some(v) = self.slider(ui, 662.0, 414.0, 169.0, self.p["LED_CYCTIME"], 0, 5, false) {
                 self.set_key("LED_CYCTIME", v);
@@ -741,7 +741,25 @@ impl App {
             }
         }
         if mode == 12 {
-            self.label(ui, 742.0, 300.0, "Assign an effect to each button", egui::Color32::WHITE);
+            let effects = [1, 3, 5, 4].map(|n| MODES[n].to_owned());
+            let positions = [(200., 270.), (103., 222.), (301., 222.),
+                             (333., 324.), (78., 345.), (73., 384.)];
+            for (i, (x, y)) in positions.into_iter().enumerate() {
+                let enable = format!("LED_REACT_EN{i}");
+                let kind = format!("LED_REACT_TYPE{i}");
+                let mut checked = self.p.get(&enable).copied().unwrap_or(1) != 0;
+                let selected = self.p.get(&kind).copied().unwrap_or(0) as usize;
+                let response = ui.put(self.rect(x - 3., y - 3., 20., 20.),
+                    egui::Checkbox::without_text(&mut checked));
+                if response.changed() {
+                    self.p.insert(enable, i32::from(checked));
+                }
+                response.on_hover_text(format!("Button {}: {}", i + 1, key_label(self.p[&format!("K{i}")])));
+                if let Some(j) = self.dropdown(ui, &kind, x + 18., y - 10., 162., &effects[selected], &effects) {
+                    self.p.insert(kind, j as i32);
+                }
+            }
+            return;
         }
         for (i, (x, y)) in [(265.0, 276.0), (365.0, 228.0), (165.0, 228.0), (395.0, 327.0), (137.0, 348.0), (137.0, 387.0)].iter().enumerate() {
             self.label(ui, *x, *y, &key_label(self.p[&format!("K{i}")]), egui::Color32::WHITE);

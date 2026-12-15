@@ -295,6 +295,8 @@ pub fn defaults() -> Profile {
     for i in 0..6 {
         p.insert(format!("K{i}"), [1, 3, 2, 6, 5, 4][i]);
         p.insert(format!("MACRO{i}"), -1);
+        p.insert(format!("LED_REACT_EN{i}"), 1);
+        p.insert(format!("LED_REACT_TYPE{i}"), 0);
         p.insert(format!("DPI_SET{i}"), [1, 3, 5, 10, 11, 13][i]);
         p.insert(format!("DPI_SET_EN{i}"), 1);
         let (r, g, b) = [(0, 15, 15), (15, 0, 15), (15, 15, 0), (0, 0, 15), (0, 15, 0), (0, 0, 0)][i];
@@ -361,6 +363,12 @@ pub fn validate(p: &Profile) -> Result<()> {
     ensure!(in_range(p, "LED_USER_COLOR", 0, 1), "User colour");
     for i in 0..6 {
         let kv = p[&format!("K{i}")];
+        // Profiles saved before Button Response support omit both fields.
+        for (prefix, max) in [("LED_REACT_EN", 1), ("LED_REACT_TYPE", 3)] {
+            if let Some(&v) = p.get(&format!("{prefix}{i}")) {
+                ensure!((0..=max).contains(&v), "Invalid {prefix}{i}");
+            }
+        }
         ensure!(ini_to_device(kv).is_some() || (kv >= 4096 && vk_to_hid(kv & 0xff).is_some()), "Button assignment");
         ensure!(in_range(p, &format!("DPI_SET{i}"), 0, 16), "DPI stage");
         ensure!(in_range(p, &format!("DPI_SET_EN{i}"), 0, 1), "DPI enable");
@@ -392,6 +400,8 @@ pub fn decode(raw: &Blocks, p: &mut Profile) -> Result<()> {
     let b24 = block(raw, 24)?;
     for (i, &slot) in SLOTS.iter().enumerate() {
         let device = b8[slot] & 0x1f;
+        p.insert(format!("LED_REACT_EN{i}"), ((b8[slot] >> 5) & 1) as i32);
+        p.insert(format!("LED_REACT_TYPE{i}"), (b8[slot] >> 6) as i32);
         let kv = if device == 15 { decode_media(raw, slot) }
             else if device == 14 {
                 if read_entry(raw, slot).is_some_and(|e| e[3] == 0xb7) { decode_shortcut(raw) } else { 9 }
@@ -470,9 +480,16 @@ pub fn encode_with_macros(raw: &Blocks, changes: &Profile,
         if [23, 24, 25, 32].contains(&new) && media_usage(new).is_none() {
             bail!("Unsupported media function yet");
         }
+        // Vendor Apply (0x42ec73..0x42ecaa): type << 6 + enabled << 5 + action.
+        let button = &mut out.get_mut(&8).unwrap()[slot];
+        if let Some(&enabled) = changes.get(&format!("LED_REACT_EN{i}")) {
+            *button = (*button & !0x20) | ((enabled as u8) << 5);
+        }
+        if let Some(&effect) = changes.get(&format!("LED_REACT_TYPE{i}")) {
+            *button = (*button & 0x3f) | ((effect as u8) << 6);
+        }
         if changed_k {
-            let b = out.get_mut(&8).unwrap();
-            b[slot] = (b[slot] & 0xe0) | device;
+            *button = (*button & 0xe0) | device;
             changed_slots.push((slot, i, new));
         }
         let code = CODES[changes[&format!("DPI_SET{i}")] as usize];
@@ -667,6 +684,44 @@ mod tests {
         p.insert("K5".into(), 4);
         let restored = encode(&out, &p).unwrap();
         assert_eq!(&read_entry(&restored, 4).unwrap()[..10], &next);
+    }
+    #[test]
+    fn button_response_vendor_captures() {
+        let mut b = base();
+        b.get_mut(&24).unwrap()[4] = 0x98;
+        let mut p = defaults();
+        decode(&b, &mut p).unwrap();
+        assert_eq!(p["LED_TYPE"], 12);
+        p.insert("LED_REACT_TYPE4".into(), 2);
+        for (enabled, expected) in [(1, 0xa5), (0, 0x85)] {
+            p.insert("LED_REACT_EN4".into(), enabled);
+            let out = encode(&b, &p).unwrap();
+            let mut capture = b.clone();
+            capture.get_mut(&8).unwrap()[4] = expected;
+            assert_eq!(out, capture);
+            let mut back = defaults();
+            decode(&out, &mut back).unwrap();
+            assert_eq!(back["LED_REACT_EN4"], enabled);
+            assert_eq!(back["LED_REACT_TYPE4"], 2);
+            assert_eq!(back["K4"], 5);
+        }
+        p.insert("LED_REACT_TYPE4".into(), 4);
+        assert!(encode(&b, &p).is_err());
+    }
+    #[test]
+    fn button_response_slots_and_legacy_profiles() {
+        let b = base();
+        let mut p = defaults();
+        decode(&b, &mut p).unwrap();
+        for i in 0..6 {
+            p.insert(format!("LED_REACT_TYPE{i}"), i % 4);
+            p.insert(format!("LED_REACT_EN{i}"), i / 3);
+        }
+        p.insert("K4".into(), 4);
+        let out = encode(&b, &p).unwrap();
+        assert_eq!(out[&8], [1, 0x82, 0x43, 0x64, 0x24, 0xe6, 0, 0]);
+        p.retain(|k, _| !k.starts_with("LED_REACT_"));
+        assert_eq!(encode(&out, &p).unwrap(), out);
     }
     #[test]
     fn shortcut_ctrl_c() {
