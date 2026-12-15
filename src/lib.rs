@@ -128,14 +128,64 @@ fn shortcut_table(out: &mut Blocks, usages: Option<&[u8]>, remove: bool, replace
     }
     write_bytes(out, 1024, &stream)
 }
-fn apply_action(out: &mut Blocks, values: &Profile, i: usize, slot: usize, new: i32) -> Result<()> {
+const TERMINATOR: [u8; 8] = [1, 0, 0x9b, 4, 0x7f, 0, 0x14, 4];
+fn stream_bytes(out: &Blocks) -> Result<(Vec<u8>, usize)> {
+    let mut data = Vec::new();
+    let mut addr = 1024u16;
+    while let Some(b) = out.get(&addr) {
+        data.extend_from_slice(b);
+        if let Some(idx) = data.windows(8).position(|w| w == TERMINATOR) {
+            return Ok((data[..idx + 8].to_vec(), idx));
+        }
+        addr += 8;
+    }
+    bail!("1024 action table terminator not found")
+}
+fn insert_stream(out: &mut Blocks, body: &[u8]) -> Result<()> {
+    let (stream, idx) = stream_bytes(out)?;
+    let mut new = stream[..idx].to_vec();
+    new.extend_from_slice(body);
+    new.extend_from_slice(&stream[idx..]);
+    let mut a = 1024u16;
+    while (a as usize) < 1024 + new.len() {
+        out.entry(a).or_insert([0; 8]);
+        a += 8;
+    }
+    write_bytes(out, 1024, &new)?;
+    adjust_tails(out, body.len() as i32);
+    Ok(())
+}
+fn remove_stream(out: &mut Blocks, length: usize) -> Result<()> {
+    if length == 0 { return Ok(()); }
+    let (stream, idx) = stream_bytes(out)?;
+    let mut new = stream[..idx - length].to_vec();
+    new.extend_from_slice(&stream[idx..]);
+    write_bytes(out, 1024, &new)?;
+    let old_len = idx + 8;
+    if old_len > new.len() {
+        let start = 1024 + new.len() as u16;
+        let pad: Vec<u8> = (start..start + (old_len - new.len()) as u16)
+            .map(|a| if (a - 1024) % 2 == 0 { 0x7f } else { 0 })
+            .collect();
+        write_bytes(out, start, &pad)?;
+    }
+    adjust_tails(out, -(length as i32));
+    Ok(())
+}
+fn apply_action(out: &mut Blocks, values: &Profile, i: usize, slot: usize, new: i32,
+                macro_events: &BTreeMap<usize, (Vec<(u8, i32, i32)>, u8)>) -> Result<()> {
     let addr = entry_addr(slot);
     let old = values[&format!("K{i}")];
-    let was_action = media_usage(old).is_some() || old >= 4096;
+    let was_action = media_usage(old).is_some() || old >= 4096 || old == 9;
     if was_action && new != old {
         write_bytes(out, addr, &[0u8; 16])?;
         if old >= 4096 && new < 4096 {
-            shortcut_table(out, None, true, false)?;
+            remove_stream(out, 8)?;
+            if let Some(b) = out.get_mut(&352) { b[3] &= !8; }
+        } else if old == 9 {
+            let prev = out.get(&352).map(|b| b[3] as usize).unwrap_or(0);
+            remove_stream(out, prev)?;
+            if let Some(b) = out.get_mut(&352) { b[3] = 0; }
         }
     }
     if let Some(usage) = media_usage(new) {
@@ -151,6 +201,13 @@ fn apply_action(out: &mut Blocks, values: &Profile, i: usize, slot: usize, new: 
         let entry = [0, 0x80 | usages.len() as u8, 0xff, 0xb7, 0, 0, 4, 0, 0x80, 0, 0, 0];
         write_bytes(out, addr, &entry)?;
         shortcut_table(out, Some(&usages), false, was_action)?;
+    } else if new == 9 {
+        let (events, cycle) = macro_events.get(&slot).context("Macro events not supplied")?;
+        let (body, last_index) = compile_macro(events)?;
+        let entry = [0, last_index as u8, 0xff, 0, 0, 0, 0x84, 0, *cycle, 0, 0, 0, 0, 0, 0, 0];
+        write_bytes(out, addr, &entry)?;
+        insert_stream(out, &body)?;
+        if let Some(b) = out.get_mut(&352) { b[3] = body.len() as u8; }
     }
     Ok(())
 }
@@ -200,6 +257,7 @@ pub fn defaults() -> Profile {
     ]);
     for i in 0..6 {
         p.insert(format!("K{i}"), [1, 3, 2, 6, 5, 4][i]);
+        p.insert(format!("MACRO{i}"), -1);
         p.insert(format!("DPI_SET{i}"), [1, 3, 5, 10, 11, 13][i]);
         p.insert(format!("DPI_SET_EN{i}"), 1);
         let (r, g, b) = [(0, 15, 15), (15, 0, 15), (15, 15, 0), (0, 0, 15), (0, 15, 0), (0, 0, 0)][i];
@@ -215,6 +273,36 @@ pub fn defaults() -> Profile {
         p.insert(format!("LED_USER{i}_B"), b);
     }
     p
+}
+
+pub fn compile_macro(events: &[(u8, i32, i32)]) -> Result<(Vec<u8>, usize)> {
+    fn device_code(code: i32) -> Result<u8> {
+        Ok(match code {
+            240 => 241, 241 => 243, 242 => 242,
+            _ => vk_to_hid(code).context("Unsupported macro key code")?,
+        })
+    }
+    let mut tokens: Vec<u16> = vec![1];
+    for &(typ, code, delay) in events {
+        let device = device_code(code)? as u16;
+        let (remainder, ticks) = if delay <= 127 {
+            (delay.max(1), 0)
+        } else {
+            let ticks = (delay - 127 + 126) / 127;
+            (delay - 127 * ticks, ticks)
+        };
+        let type_byte = (remainder as u8) | if typ == 1 { 0x80 } else { 0 };
+        tokens.push((device << 8) | type_byte as u16);
+        tokens.extend(std::iter::repeat(0x7fu16).take(ticks as usize));
+    }
+    let mut body = Vec::new();
+    for token in &tokens {
+        body.extend_from_slice(&token.to_le_bytes());
+    }
+    while body.len() % 8 != 0 {
+        body.extend_from_slice(&[0, 0]);
+    }
+    Ok((body, tokens.len() - 1))
 }
 
 fn in_range(p: &Profile, key: &str, lo: i32, hi: i32) -> bool {
@@ -247,6 +335,10 @@ pub fn validate(p: &Profile) -> Result<()> {
         for c in ['R', 'G', 'B'] {
             ensure!(in_range(p, &format!("LED_USER{i}_{c}"), 0, 15), "LED colour");
         }
+    }
+    for i in 0..6 {
+        ensure!(in_range(p, &format!("MACRO{i}"), -1, 255), "Macro index");
+        ensure!(p[&format!("K{i}")] != 9 || p[&format!("MACRO{i}")] >= 0, "Assign a macro to macro buttons");
     }
     ensure!((0..6).any(|i| p[&format!("K{i}")] == 1), "Keep a Left Click binding");
     ensure!((0..6).any(|i| p[&format!("DPI_SET_EN{i}")] == 1), "Enable at least one stage");
@@ -313,6 +405,11 @@ pub fn decode(raw: &Blocks, p: &mut Profile) -> Result<()> {
 }
 
 pub fn encode(raw: &Blocks, changes: &Profile) -> Result<Blocks> {
+    encode_with_macros(raw, changes, &BTreeMap::new())
+}
+
+pub fn encode_with_macros(raw: &Blocks, changes: &Profile,
+                          macro_events: &BTreeMap<usize, (Vec<(u8, i32, i32)>, u8)>) -> Result<Blocks> {
     // `changes` is a full desired profile in this port; callers diff beforehand.
     let mut current = defaults();
     decode(raw, &mut current)?;
@@ -325,7 +422,6 @@ pub fn encode(raw: &Blocks, changes: &Profile) -> Result<Blocks> {
     ensure!(desired_actions <= 1, "Multiple media/shortcut/macro assignments are not supported yet");
     for (i, &slot) in SLOTS.iter().enumerate() {
         let new = changes[&format!("K{i}")];
-        ensure!(new != 9, "Macro device assignment is not supported yet");
         let device = if new >= 4096 { 14 } else { ini_to_device(new).context("Unsupported button function")? };
         ensure!(new >= 4096 || media_usage(new).is_some() || ini_to_device(new).is_some(), "Unsupported button function");
         if [23, 24, 25, 32].contains(&new) && media_usage(new).is_none() {
@@ -333,7 +429,9 @@ pub fn encode(raw: &Blocks, changes: &Profile) -> Result<Blocks> {
         }
         let b = out.get_mut(&8).unwrap();
         b[slot] = (b[slot] & 0xe0) | device;
-        apply_action(&mut out, &current, i, slot, new)?;
+        if !(new == 9 && current[&format!("K{i}")] == 9) {
+            apply_action(&mut out, &current, i, slot, new, macro_events)?;
+        }
         let code = CODES[changes[&format!("DPI_SET{i}")] as usize];
         let shift = 4 - 4 * (i % 2);
         let n = 5 + i / 2;
@@ -513,6 +611,31 @@ mod tests {
         decode(&out, &mut back).unwrap();
         assert_eq!(back["K4"], 4096 | (1 << 8) | 0x43);
         back.insert("K4".into(), 5);
+        assert_eq!(encode(&out, &back).unwrap(), b);
+    }
+    #[test]
+    fn macro_copper() {
+        let b = base();
+        let mut p = defaults();
+        decode(&b, &mut p).unwrap();
+        p.insert("K4".into(), 9);
+        p.insert("MACRO4".into(), 6);
+        let events = vec![(1, 241, 1000), (1, 240, 1000), (2, 240, 100)];
+        let mut map = BTreeMap::new();
+        map.insert(4usize, (events, 10u8));
+        let out = encode_with_macros(&b, &p, &map).unwrap();
+        assert_eq!(out[&8][4], 0x2d);
+        assert_eq!(&out[&200][0..8], &[0, 0x11, 0xff, 0, 0, 0, 0x84, 0]);
+        assert_eq!(out[&208][0], 0x0a);
+        assert_eq!(out[&352][3], 40);
+        assert_eq!(out[&1024].hex(), "0100eff37f007f00");
+        assert_eq!(out[&1056].hex(), "7f0064f100000000");
+        assert_eq!(out[&1064].hex(), "01009b047f001404");
+        let mut back = defaults();
+        decode(&out, &mut back).unwrap();
+        assert_eq!(back["K4"], 9);
+        back.insert("K4".into(), 5);
+        back.insert("MACRO4".into(), -1);
         assert_eq!(encode(&out, &back).unwrap(), b);
     }
     #[test]
