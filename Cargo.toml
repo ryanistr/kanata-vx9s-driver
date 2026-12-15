@@ -11,6 +11,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 
 [target.'cfg(windows)'.dependencies]
+egui = "0.31"
 eframe = { version = "0.31.1", default-features = false, features = ["default_fonts", "glow"] }
 image = { version = "0.25", default-features = false, features = ["jpeg","png"] }
 hidapi = { version = "2.6", default-features = false, features = ["windows-native"] }
