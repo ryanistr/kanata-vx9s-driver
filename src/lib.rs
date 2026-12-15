@@ -349,7 +349,10 @@ fn in_range(p: &Profile, key: &str, lo: i32, hi: i32) -> bool {
 }
 
 pub fn validate(p: &Profile) -> Result<()> {
-    ensure!(p.keys().eq(defaults().keys()), "Invalid profile fields");
+    let schema = defaults();
+    ensure!(p.keys().all(|k| schema.contains_key(k))
+        && schema.keys().all(|k| k.starts_with("LED_REACT_") || p.contains_key(k)),
+        "Invalid profile fields");
     ensure!(in_range(p, "DPI_SPEED", 1, 11) && in_range(p, "WHEEL_SPEED", 1, 11), "Windows speed");
     ensure!(in_range(p, "FIRE_TIME", 8, 300), "FIRE_TIME");
     ensure!(in_range(p, "DPI_LEVEL", 0, 5), "DPI_LEVEL");
