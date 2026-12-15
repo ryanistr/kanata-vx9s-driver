@@ -248,8 +248,7 @@ fn load_macros(folder: &std::path::Path) -> Vec<MacroRec> {
     }
     out
 }
-fn save_group(folder: &std::path::Path, group: &str, recs: &[MacroRec]) -> Result<()> {
-    std::fs::create_dir_all(folder)?;
+fn save_group(folder: &std::path::Path, group: &str, recs: &[MacroRec]) -> Result<()> {    std::fs::create_dir_all(folder)?;
     let mut lines = vec!["[Init]".to_string(), "DAT_VER=3".to_string(), "[Macros]".to_string(), format!("macroNum={}", recs.len())];
     for (i, r) in recs.iter().enumerate() {
         let digits: String = r.record.iter().map(|b| format!("{b:03}")).collect();
@@ -791,6 +790,7 @@ impl App {
                     if ei < evs.len() { evs.remove(ei); }
                     rec_set_events(&mut rec.record, &evs);
                 }
+                self.save_macros();
             } else if c < self.macros.len() {
                 self.macro_sel = c;
             }
@@ -832,6 +832,7 @@ impl App {
                 let rec = &mut self.macros[self.macro_sel].record;
                 rec[60] = mode as u8;
                 rec[61] = times as u8;
+                self.save_macros();
             }
         }
         self.label(ui, 858.0, 303.0, "Macro editor", egui::Color32::WHITE);
@@ -847,6 +848,17 @@ impl App {
         }
     }
 
+    fn save_macros(&self) {
+        let dir = data_dir().join("macros");
+        let mut groups: BTreeMap<String, Vec<MacroRec>> = BTreeMap::new();
+        for m in &self.macros {
+            groups.entry(m.group.clone()).or_default().push(m.clone());
+        }
+        for (group, recs) in groups {
+            let _ = save_group(&dir, &group, &recs);
+        }
+    }
+
     fn new_macro(&mut self) {
         let mut rec = vec![0u8; 2621];
         let name = "New";
@@ -857,6 +869,7 @@ impl App {
         rec[76] = 10;
         self.macros.push(MacroRec { group: "Custom".into(), record: rec });
         self.macro_sel = self.macros.len() - 1;
+        self.save_macros();
     }
 
     fn import_group(&mut self) {
@@ -875,6 +888,7 @@ impl App {
                 }
                 if self.macros.len() > before {
                     self.macro_sel = before;
+                    self.save_macros();
                 }
             }
         }
@@ -944,6 +958,7 @@ impl App {
                     if evs.len() > 255 { evs.truncate(255); }
                     rec_set_events(&mut rec.record, &evs);
                 }
+                self.save_macros();
             }
             if stop { self.recording = false; }
         }
@@ -1141,6 +1156,7 @@ impl App {
                         if evs.len() > 255 { evs.truncate(255); }
                         rec_set_events(&mut rec.record, &evs);
                     }
+                    self.save_macros();
                 }
                 self.insert_for = None;
             }
