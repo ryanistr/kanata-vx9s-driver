@@ -1298,6 +1298,7 @@ impl App {
                         ui.horizontal(|ui| {
                             for n in 0..3 { ui.radio_value(&mut self.event_action, 13 + n, format!("LED mode {}", n + 1)); }
                         });
+                        ui.label("Only LED mode 1 plays on the device; modes 2-3 are ignored by the mouse firmware (physically verified).");
                         ui.horizontal(|ui| {
                             for (i, preset) in LED_PRESETS.iter().enumerate() {
                                 if ui.button(format!("Preset {}", i + 1)).clicked() {
