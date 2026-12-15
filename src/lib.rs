@@ -1,14 +1,182 @@
-use anyhow::{ensure, Context, Result};
+use anyhow::{bail, ensure, Context, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 // Device blocks (8 bytes each) at feature-report addresses.
-pub const ADDRESSES: [u8; 7] = [8, 16, 24, 32, 40, 48, 56];
-pub type Blocks = BTreeMap<u8, [u8; 8]>;
+pub const ADDRESSES: [u16; 7] = [8, 16, 24, 32, 40, 48, 56];
+pub type Blocks = BTreeMap<u16, [u8; 8]>;
 pub const DPI: [u16; 17] = [200, 400, 600, 800, 1000, 1200, 1400, 1600, 1800, 2000, 2400, 3200,
     4000, 4800, 5600, 6400, 7200];
 const CODES: [u8; 17] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 12, 13, 14, 15, 16, 17, 18];
 const SLOTS: [usize; 6] = [0, 2, 1, 5, 4, 3];
+// INI/FUN code -> device code (block 8 low 5 bits).
+fn ini_to_device(v: i32) -> Option<u8> {
+    Some(match v {
+        1..=6 => v as u8,
+        12 => 7, 13 => 8, 14 => 9, 17 => 10, 16 => 11, 9 => 13, 10 => 14, 15 => 21,
+        19 => 23, 20 => 24, 21 => 25, 22 => 26,
+        23..=32 => 15,
+        _ => return None,
+    })
+}
+fn device_to_ini(d: u8) -> i32 {
+    match d {
+        7 => 12, 8 => 13, 9 => 14, 10 => 17, 11 => 16, 21 => 15,
+        23 => 19, 24 => 20, 25 => 21, 26 => 22, 13 => 9,
+        other => other as i32,
+    }
+}
+fn media_usage(v: i32) -> Option<u16> {
+    Some(match v { 26 => 0xE9, 27 => 0xEA, 28 => 0xB6, 29 => 0xB5, 30 => 0xE2, 31 => 0xCD, _ => return None })
+}
+fn vk_to_hid(vk: i32) -> Option<u8> {
+    Some(match vk {
+        0x41..=0x5A => (vk - 0x41 + 4) as u8,
+        0x30..=0x39 => (vk - 0x30 + 30) as u8,
+        0x70..=0x7B => (vk - 0x70 + 58) as u8,
+        0x0D => 40, 0x1B => 41, 0x08 => 42, 0x09 => 43, 0x20 => 44,
+        0x26 => 82, 0x28 => 81, 0x25 => 80, 0x27 => 79,
+        _ => return None,
+    })
+}
+fn hid_to_vk(h: u8) -> i32 {
+    match h {
+        4..=29 => 0x41 + (h - 4) as i32,
+        30..=39 => 0x30 + (h - 30) as i32,
+        58..=69 => 0x70 + (h - 58) as i32,
+        40 => 0x0D, 41 => 0x1B, 42 => 0x08, 43 => 0x09, 44 => 0x20,
+        82 => 0x26, 81 => 0x28, 80 => 0x25, 79 => 0x27,
+        _ => 0,
+    }
+}
+fn entry_addr(slot: usize) -> u16 { 160 + 10 * slot as u16 }
+fn read_entry(raw: &Blocks, slot: usize) -> Option<[u8; 16]> {
+    let addr = entry_addr(slot) as usize;
+    let mut out = [0u8; 16];
+    for (j, byte) in out.iter_mut().enumerate() {
+        let a = addr + j;
+        *byte = raw.get(&(a as u16 / 8 * 8))?[a % 8];
+    }
+    Some(out)
+}
+fn write_bytes(out: &mut Blocks, start: u16, data: &[u8]) -> Result<()> {
+    for (j, byte) in data.iter().enumerate() {
+        let a = start + j as u16;
+        out.get_mut(&(a / 8 * 8)).context("Missing device block")?[usize::from(a % 8)] = *byte;
+    }
+    Ok(())
+}
+fn read_stream(out: &Blocks, start: u16, len: usize) -> Result<Vec<u8>> {
+    let mut data = Vec::new();
+    let mut a = start;
+    while (a - start) as usize < len {
+        data.extend_from_slice(block(out, a)?);
+        a += 8;
+    }
+    data.truncate(len);
+    Ok(data)
+}
+fn adjust_tails(out: &mut Blocks, delta: i32) {
+    fn word(out: &Blocks, addr: u16, off: usize) -> i32 {
+        out[&addr][off] as i32 | ((out[&addr][off + 1] as i32) << 8)
+    }
+    fn set_word(out: &mut Blocks, addr: u16, off: usize, v: i32) {
+        out.get_mut(&addr).unwrap()[off] = (v & 0xff) as u8;
+        out.get_mut(&addr).unwrap()[off + 1] = ((v >> 8) & 0xff) as u8;
+    }
+    if out.contains_key(&110) { let v = word(out, 110, 0) + delta; set_word(out, 110, 0, v); }
+    if out.contains_key(&112) {
+        for off in [0usize, 2, 4] { let v = word(out, 112, off) + delta; set_word(out, 112, off, v); }
+    }
+    if out.contains_key(&120) { let v = word(out, 120, 1) + delta; set_word(out, 120, 1, v); }
+}
+fn shortcut_table(out: &mut Blocks, usages: Option<&[u8]>, remove: bool, replace: bool) -> Result<()> {
+    let mut stream = read_stream(out, 1024, 48)?;
+    let term: [u8; 8] = [0x01, 0x00, 0x9b, 0x04, 0x7f, 0x00, 0x14, 0x04];
+    let idx = stream.windows(8).position(|w| w == term).context("1024 terminator not found")?;
+    if replace {
+        let mut entry = [0u8; 8];
+        entry[0] = 1;
+        for (j, u) in usages.unwrap_or(&[]).iter().enumerate() {
+            entry[2 + 2 * j] = 0x84;
+            entry[3 + 2 * j] = *u;
+        }
+        stream[0..8].copy_from_slice(&entry);
+        return write_bytes(out, 1024, &stream);
+    }
+    if remove {
+        if idx >= 8 {
+            let tail = stream[stream.len() - 8..].to_vec();
+            stream.drain(0..8);
+            stream.extend_from_slice(&tail);
+            adjust_tails(out, -8);
+            if let Some(b) = out.get_mut(&352) { b[3] &= !8; }
+        }
+    } else {
+        let mut entry = vec![0u8; 8];
+        entry[0] = 1;
+        for (j, u) in usages.unwrap_or(&[]).iter().enumerate() {
+            entry[2 + 2 * j] = 0x84;
+            entry[3 + 2 * j] = *u;
+        }
+        let mut next = entry;
+        next.extend_from_slice(&stream);
+        next.truncate(48);
+        stream = next;
+        adjust_tails(out, 8);
+        if let Some(b) = out.get_mut(&352) { b[3] |= 8; }
+    }
+    write_bytes(out, 1024, &stream)
+}
+fn apply_action(out: &mut Blocks, values: &Profile, i: usize, slot: usize, new: i32) -> Result<()> {
+    let addr = entry_addr(slot);
+    let old = values[&format!("K{i}")];
+    let was_action = media_usage(old).is_some() || old >= 4096;
+    if was_action && new != old {
+        write_bytes(out, addr, &[0u8; 16])?;
+        if old >= 4096 && new < 4096 {
+            shortcut_table(out, None, true, false)?;
+        }
+    }
+    if let Some(usage) = media_usage(new) {
+        let entry = [0, 0, 0xff, (usage & 0xff) as u8, (usage >> 8) as u8, 0, 4, 0, 0x80, 0];
+        write_bytes(out, addr, &entry)?;
+    } else if new >= 4096 {
+        let mods = (new >> 8) & 15;
+        let vk = new & 0xff;
+        let hid = vk_to_hid(vk).context("Unsupported shortcut key")?;
+        let mut usages: Vec<u8> = (0..4).filter(|b| (mods >> b) & 1 == 1).map(|b| 0xE0 + b as u8).collect();
+        usages.push(hid);
+        ensure!(usages.len() <= 3, "Shortcut uses at most two modifiers");
+        let entry = [0, 0x80 | usages.len() as u8, 0xff, 0xb7, 0, 0, 4, 0, 0x80, 0, 0, 0];
+        write_bytes(out, addr, &entry)?;
+        shortcut_table(out, Some(&usages), false, was_action)?;
+    }
+    Ok(())
+}
+fn decode_media(raw: &Blocks, slot: usize) -> i32 {
+    if let Some(entry) = read_entry(raw, slot) {
+        if entry[2] == 0xff {
+            let usage = entry[3] as u16 | ((entry[4] as u16) << 8);
+            for k in [26, 27, 28, 29, 30, 31] {
+                if media_usage(k) == Some(usage) { return k; }
+            }
+        }
+    }
+    26
+}
+fn decode_shortcut(raw: &Blocks) -> i32 {
+    let Some(entry) = raw.get(&1024) else { return 4096 };
+    let mut usages = Vec::new();
+    for j in (2..8).step_by(2) {
+        if entry[j] == 0x84 && entry[j + 1] != 0 { usages.push(entry[j + 1]); }
+    }
+    let mut mods = 0;
+    for b in 0..4 { if usages.contains(&(0xE0 + b)) { mods |= 1 << b; } }
+    let keys: Vec<u8> = usages.iter().copied().filter(|u| !(0xE0..=0xE3).contains(u)).collect();
+    let vk = keys.last().map(|u| hid_to_vk(*u)).unwrap_or(0);
+    4096 | (mods << 8) | vk
+}
 
 pub type Profile = BTreeMap<String, i32>;
 #[derive(Clone, Serialize, Deserialize)]
@@ -67,7 +235,8 @@ pub fn validate(p: &Profile) -> Result<()> {
     ensure!(in_range(p, "CYC_7COL_EN", 0, 127), "Colour mask");
     ensure!(in_range(p, "LED_USER_COLOR", 0, 1), "User colour");
     for i in 0..6 {
-        ensure!(in_range(p, &format!("K{i}"), 1, 6), "Button assignment");
+        let kv = p[&format!("K{i}")];
+        ensure!(ini_to_device(kv).is_some() || (kv >= 4096 && vk_to_hid(kv & 0xff).is_some()), "Button assignment");
         ensure!(in_range(p, &format!("DPI_SET{i}"), 0, 16), "DPI stage");
         ensure!(in_range(p, &format!("DPI_SET_EN{i}"), 0, 1), "DPI enable");
         for c in ['R', 'G', 'B'] {
@@ -84,7 +253,7 @@ pub fn validate(p: &Profile) -> Result<()> {
     Ok(())
 }
 
-fn block<'a>(raw: &'a Blocks, addr: u8) -> Result<&'a [u8; 8]> {
+fn block<'a>(raw: &'a Blocks, addr: u16) -> Result<&'a [u8; 8]> {
     raw.get(&addr).context("Missing device block")
 }
 
@@ -93,7 +262,11 @@ pub fn decode(raw: &Blocks, p: &mut Profile) -> Result<()> {
     let b16 = block(raw, 16)?;
     let b24 = block(raw, 24)?;
     for (i, &slot) in SLOTS.iter().enumerate() {
-        p.insert(format!("K{i}"), b8[slot] as i32 - 0x20);
+        let device = b8[slot] & 0x1f;
+        let kv = if device == 15 { decode_media(raw, slot) }
+            else if device == 14 { decode_shortcut(raw) }
+            else { device_to_ini(device) };
+        p.insert(format!("K{i}"), kv);
         let low = (b16[5 + i / 2] >> (4 - 4 * (i % 2))) & 15;
         let code = low | (((b16[3] >> i) & 1) << 4);
         let level = CODES.iter().position(|v| *v == code).context("Unknown DPI code")?;
@@ -117,11 +290,11 @@ pub fn decode(raw: &Blocks, p: &mut Profile) -> Result<()> {
     }
     p.insert("CYC_7COL_EN".into(), (b24[5] & 0x7f) as i32);
     p.insert("LED_USER_COLOR".into(), ((b24[5] >> 7) & 1) as i32);
-    if [32u8, 40, 48].iter().all(|a| raw.contains_key(a)) {
+    if [32u16, 40, 48].iter().all(|a| raw.contains_key(a)) {
         for i in 0..6 {
             for (comp, name) in ['R', 'G', 'B'].iter().enumerate() {
                 let k = i * 3 + comp;
-                let byte = raw[&[32u8, 40, 48][k / 8]][k % 8];
+                let byte = raw[&[32u16, 40, 48][k / 8]][k % 8];
                 p.insert(format!("DPI{i}_{name}"), (byte & 15) as i32);
                 p.insert(format!("LED_USER{i}_{name}"), ((byte >> 4) & 15) as i32);
             }
@@ -145,9 +318,22 @@ pub fn encode(raw: &Blocks, changes: &Profile) -> Result<Blocks> {
     decode(raw, &mut current)?;
     let mut out: Blocks = raw.clone();
     validate(changes)?;
+    let desired_actions = (0..6).filter(|i| {
+        let v = changes[&format!("K{i}")];
+        media_usage(v).is_some() || v >= 4096 || v == 9
+    }).count();
+    ensure!(desired_actions <= 1, "Multiple media/shortcut/macro assignments are not supported yet");
     for (i, &slot) in SLOTS.iter().enumerate() {
-        ensure!((0x21..=0x26).contains(&out[&8][slot]), "Extended assignments are not supported");
-        out.get_mut(&8).unwrap()[slot] = 0x20 + changes[&format!("K{i}")] as u8;
+        let new = changes[&format!("K{i}")];
+        ensure!(new != 9, "Macro device assignment is not supported yet");
+        let device = if new >= 4096 { 14 } else { ini_to_device(new).context("Unsupported button function")? };
+        ensure!(new < 4096 || media_usage(new).is_some() || ini_to_device(new).is_some(), "Unsupported button function");
+        if [23, 24, 25, 32].contains(&new) && media_usage(new).is_none() {
+            bail!("Unsupported media function yet");
+        }
+        let b = out.get_mut(&8).unwrap();
+        b[slot] = (b[slot] & 0xe0) | device;
+        apply_action(&mut out, &current, i, slot, new)?;
         let code = CODES[changes[&format!("DPI_SET{i}")] as usize];
         let shift = 4 - 4 * (i % 2);
         let n = 5 + i / 2;
@@ -196,7 +382,7 @@ pub fn encode(raw: &Blocks, changes: &Profile) -> Result<Blocks> {
     for i in 0..6 {
         for (comp, name) in ['R', 'G', 'B'].iter().enumerate() {
             let k = (i * 3 + comp) as u8;
-            let addr = [32u8, 40, 48][(k / 8) as usize];
+            let addr = [32u16, 40, 48][(k / 8) as usize];
             out.get_mut(&addr).context("Missing colour block")?[usize::from(k % 8)] =
                 (((changes[&format!("LED_USER{i}_{name}")] & 15) as u8) << 4)
                     | (changes[&format!("DPI{i}_{name}")] as u8 & 15);
@@ -212,21 +398,33 @@ pub fn encode(raw: &Blocks, changes: &Profile) -> Result<Blocks> {
             | (((changes["LED_FEATURE_DIREC"] & 3) as u8) << 4);
         b[7] = (b[7] & 0x0f) | (((changes["LED_BRIGHT"] & 7) as u8) << 4);
     }
-    let left = (0..6).any(|i| out[&8][SLOTS[i]] == 0x21);
+    let left = (0..6).any(|i| out[&8][SLOTS[i]] & 0x1f == 1);
     let any_stage = out[&24][1] & 63 != 0;
     ensure!(left && any_stage, "Keep Left Click and a DPI stage");
+    if out.contains_key(&104) && out.contains_key(&110) {
+        let v = [out[&110][0], out[&110][1]];
+        out.get_mut(&104).unwrap()[6..8].copy_from_slice(&v);
+    }
+    if out.contains_key(&110) && out.contains_key(&112) {
+        let v: [u8; 6] = out[&112][0..6].try_into().unwrap();
+        out.get_mut(&110).unwrap()[2..8].copy_from_slice(&v);
+    }
+    if out.contains_key(&120) && out.contains_key(&127) {
+        let v = out[&127][0];
+        out.get_mut(&120).unwrap()[7] = v;
+    }
     Ok(out)
 }
 
-pub fn packet(op: u8, index: u8, address: u8, value: u8, last: u8) -> [u8; 8] {
-    [7, 0x18, op, index, address, 0, value, last]
+pub fn packet(op: u8, index: u8, address: u16, value: u8, last: u8) -> [u8; 8] {
+    [7, 0x18, op, index, (address & 0xff) as u8, (address >> 8) as u8, value, last]
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     fn base() -> Blocks {
-        Blocks::from([
+        let mut b: Blocks = Blocks::from([
             (8, [33, 34, 35, 36, 37, 38, 0, 0]),
             (16, [0, 0, 0, 0, 8, 0x24, 0x6c, 0xdf]),
             (24, [0x19, 0x3f, 0x12, 0, 0xe0, 0xff, 7, 0]),
@@ -234,7 +432,18 @@ mod tests {
             (40, [0x80, 0xf0, 0x00, 0xbf, 0x00, 0xff, 0xf0, 0xf0]),
             (48, [0x00, 0x00, 0xff, 0x3f, 0, 0, 0, 0]),
             (56, [0, 0, 0x44, 0, 0, 0, 0x8f, 0]),
-        ])
+            (104, [0, 0, 0, 0, 0, 0, 8, 4]),
+            (110, [8, 4, 0x10, 4, 0x18, 4, 0x20, 4]),
+            (112, [0x10, 4, 0x18, 4, 0x20, 4, 0, 0x71]),
+            (120, [0, 0x28, 4, 0xa0, 0x8f, 0x56, 8, 0]),
+            (127, [0; 8]),
+            (344, [0, 0, 0, 0, 0, 0, 0, 3]),
+            (352, [0xff, 0, 0, 0, 4, 0, 0x0a, 0]),
+            (1024, [1, 0, 0x9b, 4, 0x7f, 0, 0x14, 4]),
+        ]);
+        for a in (152..720).step_by(8) { b.entry(a).or_insert([0; 8]); }
+        for a in (1032..1072).step_by(8) { b.entry(a).or_insert([0x7f, 0, 0x7f, 0, 0x7f, 0, 0x7f, 0]); }
+        b
     }
     #[test]
     fn vendor_baseline() {
@@ -267,6 +476,44 @@ mod tests {
             decode(&out, &mut back).unwrap();
             assert_eq!(back["LED_TYPE"], mode, "mode {mode}");
         }
+    }
+    #[test]
+    fn extended_buttons() {
+        let b = base();
+        let mut p = defaults();
+        decode(&b, &mut p).unwrap();
+        p.insert("K4".into(), 12);
+        let out = encode(&b, &p).unwrap();
+        assert_eq!(out[&8][4], 0x27);
+        p.insert("K4".into(), 16);
+        let out = encode(&b, &p).unwrap();
+        assert_eq!(out[&8][4], 0x2b);
+        p.insert("K4".into(), 26);
+        let out = encode(&b, &p).unwrap();
+        assert_eq!(out[&8][4], 0x2f);
+        assert_eq!(&out[&200][0..6], &[0, 0, 0xff, 0xe9, 0, 0]);
+        let mut back = defaults();
+        decode(&out, &mut back).unwrap();
+        assert_eq!(back["K4"], 26);
+    }
+    #[test]
+    fn shortcut_ctrl_c() {
+        let b = base();
+        let mut p = defaults();
+        decode(&b, &mut p).unwrap();
+        p.insert("K4".into(), 4096 | (1 << 8) | 0x43);
+        let out = encode(&b, &p).unwrap();
+        assert_eq!(out[&8][4], 0x2e);
+        assert_eq!(&out[&200][0..4], &[0, 0x82, 0xff, 0xb7]);
+        assert_eq!(out[&1024].hex(), "010084e084060000");
+        assert_eq!(out[&1032].hex(), "01009b047f001404");
+        assert_eq!(out[&110][0] | ((out[&110][1] as u16) << 8), 1040);
+        assert_eq!(out[&352][3], 8);
+        let mut back = defaults();
+        decode(&out, &mut back).unwrap();
+        assert_eq!(back["K4"], 4096 | (1 << 8) | 0x43);
+        back.insert("K4".into(), 5);
+        assert_eq!(encode(&out, &back).unwrap(), b);
     }
     #[test]
     fn flow_params() {
