@@ -189,11 +189,7 @@ fn spi_set(code: u32, param: usize, value: usize) -> Result<()> {
 }
 
 // ---------- Macro DAT files ----------
-#[derive(Clone)]
-struct MacroRec {
-    group: String,
-    record: Vec<u8>,
-}
+use vx9s_standalone::library::{Edit, Library, MacroRec};
 fn macro_name(record: &[u8]) -> String {
     let units: Vec<u16> = record.iter().take(60).cloned().collect::<Vec<u8>>().chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
     let s: String = units.iter().take_while(|u| **u != 0).filter_map(|u| char::from_u32(*u as u32)).collect();
@@ -216,6 +212,21 @@ fn rec_set_events(record: &mut [u8], events: &[[u8; 8]]) {
         record[81 + i * 8..89 + i * 8].copy_from_slice(e);
     }
 }
+fn read_dat(path: &std::path::Path) -> Result<Vec<Vec<u8>>> {
+    let text = std::fs::read_to_string(path)?;
+    let mut rows = Vec::new();
+    for line in text.lines() {
+        let Some((key, digits)) = line.split_once('=') else { continue };
+        let Ok(index) = key.parse::<usize>() else { continue };
+        if index != rows.len() || digits.len() != 7863 || !digits.bytes().all(|b| b.is_ascii_digit()) {
+            bail!("Invalid DAT record");
+        }
+        rows.push(digits.as_bytes().chunks_exact(3)
+            .map(|c| std::str::from_utf8(c).unwrap().parse::<u8>()).collect::<Result<Vec<_>, _>>()?);
+    }
+    if rows.is_empty() { bail!("No readable macro records"); }
+    Ok(rows)
+}
 fn load_macros(folder: &std::path::Path) -> Vec<MacroRec> {
     let mut out = Vec::new();
     if let Ok(entries) = std::fs::read_dir(folder) {
@@ -223,39 +234,16 @@ fn load_macros(folder: &std::path::Path) -> Vec<MacroRec> {
             .filter(|p| p.extension().is_some_and(|x| x == "dat")).collect();
         files.sort();
         for f in files {
-            if let Ok(text) = std::fs::read_to_string(&f) {
-                for line in text.lines() {
-                    if line.len() == 7865 && line.as_bytes().get(1) == Some(&b'=') {
-                        let digits = &line[2..];
-                        if digits.bytes().all(|b| b.is_ascii_digit()) {
-                            let rec: Vec<u8> = digits.as_bytes().chunks(3)
-                                .filter_map(|c| std::str::from_utf8(c).ok().and_then(|s| s.parse().ok())).collect();
-                            if rec.len() == 2621 {
-                                out.push(MacroRec { group: f.file_stem().unwrap_or_default().to_string_lossy().into_owned(), record: rec });
-                            }
-                        }
-                    }
-                }
+            if let Ok(rows) = read_dat(&f) {
+                let group = f.file_stem().unwrap_or_default().to_string_lossy();
+                out.extend(rows.into_iter().map(|record| MacroRec { group: group.to_string(), record }));
             }
         }
     }
     if out.is_empty() {
-        let mut rec = vec![0u8; 2621];
-        rec[0..6].copy_from_slice("New".encode_utf16().flat_map(|u| u.to_le_bytes()).collect::<Vec<_>>().as_slice());
-        rec[61] = 1;
-        rec[76] = 10;
-        out.push(MacroRec { group: "Custom".into(), record: rec });
+        out.push(MacroRec::blank("Custom"));
     }
     out
-}
-fn save_group(folder: &std::path::Path, group: &str, recs: &[MacroRec]) -> Result<()> {    std::fs::create_dir_all(folder)?;
-    let mut lines = vec!["[Init]".to_string(), "DAT_VER=3".to_string(), "[Macros]".to_string(), format!("macroNum={}", recs.len())];
-    for (i, r) in recs.iter().enumerate() {
-        let digits: String = r.record.iter().map(|b| format!("{b:03}")).collect();
-        lines.push(format!("{i}={digits}"));
-    }
-    std::fs::write(folder.join(format!("{group}.dat")), lines.join("\r\n") + "\r\n")?;
-    Ok(())
 }
 fn describe_event(e: &[u8; 8]) -> String {
     let key = match e[1] {
@@ -301,6 +289,7 @@ struct App {
     open_menu: Option<String>,
     macros: Vec<MacroRec>,
     macro_sel: usize,
+    group_dialog: Option<(Edit, usize, String)>,
     recording: bool,
     shortcut_for: Option<usize>,
     shortcut_key: String,
@@ -343,23 +332,28 @@ impl App {
             }
         }
         let dir = data_dir();
-        let mut store = Store::default();
+        let mut library = Library { store: Store::default(), macros: Vec::new() };
         if let Ok(text) = std::fs::read_to_string(dir.join("profiles.json")) {
-            if let Ok(s) = serde_json::from_str::<Store>(&text) {
-                if s.profiles.iter().all(|p| validate(p).is_ok()) {
-                    store = s;
+            if let Ok(mut saved) = serde_json::from_str::<Library>(&text) {
+                for profile in &mut saved.store.profiles {
+                    for (k, v) in defaults() { profile.entry(k).or_insert(v); }
+                }
+                if saved.store.active < 4 && saved.store.profiles.iter().all(|p| validate(p).is_ok())
+                    && saved.macros.iter().all(|m| m.record.len() == 2621) {
+                    library = saved;
                 }
             }
         }
+        let Library { store, mut macros } = library;
         let active = store.active;
         let p = store.profiles[active].clone();
-        let macros = load_macros(&dir.join("macros"));
+        if macros.is_empty() { macros = load_macros(&dir.join("macros")); }
         let mut app = App {
             store, p, index: active,
             tab: std::env::var("VX9S_TAB").ok().and_then(|v| v.parse::<usize>().ok()).map(|v| v.min(3)).unwrap_or(0),
             stage: 0, raw: None,
             notice: String::new(), busy: false, rx: None,
-            textures, open_menu: None, macros, macro_sel: 0,
+            textures, open_menu: None, macros, macro_sel: 0, group_dialog: None,
             recording: false, shortcut_for: None, shortcut_key: String::new(),
             event_row: None, event_action: 0, event_position: 0,
             shortcut_mods: [false; 4], insert_for: None, insert_key: String::new(), insert_delay: "50".into(),
@@ -371,12 +365,7 @@ impl App {
     }
 
     fn persist(&self) -> Result<()> {
-        let dir = data_dir();
-        std::fs::create_dir_all(&dir)?;
-        let tmp = dir.join("profiles.tmp");
-        std::fs::write(&tmp, serde_json::to_string_pretty(&self.store)?)?;
-        std::fs::rename(tmp, dir.join("profiles.json"))?;
-        Ok(())
+        self.library().save(&data_dir())
     }
 
     fn start_reload(&mut self) {
@@ -871,6 +860,15 @@ impl App {
             }
         }
         self.label(ui, 858.0, 303.0, "Macro editor", egui::Color32::WHITE);
+        for (row, (op, title)) in [(Edit::Create, "New group"), (Edit::Rename, "Rename group"),
+            (Edit::Delete, "Delete group"), (Edit::Reset, "Reset all groups")].into_iter().enumerate() {
+            if ui.put(self.rect(750., 411. + row as f32 * 30., 220., 25.), egui::Button::new(title)).clicked() && !self.busy {
+                self.recording = false;
+                self.insert_for = None;
+                let name = if op == Edit::Create { String::new() } else { self.macros[self.macro_sel].group.clone() };
+                self.group_dialog = Some((op, self.macro_sel, name));
+            }
+        }
         if ui.put(self.rect(750.0, 321.0, 220.0, 25.0), egui::Button::new("Import group")).clicked() {
             self.import_group();
         }
@@ -903,51 +901,43 @@ impl App {
         self.insert_for = Some(self.macro_sel);
     }
 
-    fn save_macros(&self) {
-        let dir = data_dir().join("macros");
-        let mut groups: BTreeMap<String, Vec<MacroRec>> = BTreeMap::new();
-        for m in &self.macros {
-            groups.entry(m.group.clone()).or_default().push(m.clone());
-        }
-        for (group, recs) in groups {
-            let _ = save_group(&dir, &group, &recs);
-        }
+    fn library(&self) -> Library {
+        Library { store: self.store.clone(), macros: self.macros.clone() }
+    }
+
+    fn save_macros(&mut self) {
+        if let Err(e) = self.persist() { self.notice = format!("Macro save failed: {e}"); }
+    }
+
+    fn change_library(&mut self, change: impl FnOnce(&mut Library, &mut Profile) -> Result<usize>) -> Result<()> {
+        if self.busy { bail!("Wait for USB operation to finish"); }
+        let mut next = self.library();
+        let mut draft = self.p.clone();
+        let selected = change(&mut next, &mut draft)?;
+        next.save(&data_dir())?;
+        self.store = next.store;
+        self.macros = next.macros;
+        self.p = draft;
+        self.macro_sel = selected;
+        self.recording = false;
+        self.event_row = None;
+        self.insert_for = None;
+        self.notice.clear();
+        Ok(())
     }
 
     fn new_macro(&mut self) {
-        let mut rec = vec![0u8; 2621];
-        let name = "New";
-        for (i, u) in name.encode_utf16().enumerate() {
-            rec[2 * i..2 * i + 2].copy_from_slice(&u.to_le_bytes());
+        let sel = self.macro_sel;
+        if let Err(e) = self.change_library(|lib, p| lib.edit(p, sel, Edit::Add, "")) {
+            self.notice = e.to_string();
         }
-        rec[61] = 1;
-        rec[76] = 10;
-        self.macros.push(MacroRec { group: "Custom".into(), record: rec });
-        self.macro_sel = self.macros.len() - 1;
-        self.save_macros();
     }
 
     fn import_group(&mut self) {
         if let Some(path) = rfd::FileDialog::new().add_filter("Macro group", &["dat"]).pick_file() {
-            let saved = path.clone();
-            let stem = saved.file_stem().unwrap_or_default().to_string_lossy().into_owned();
-            let before = self.macros.len();
-            let tmp = std::env::temp_dir().join("vx9s_import.dat");
-            if std::fs::copy(&saved, &tmp).is_ok() {
-                let loaded = load_macros(tmp.parent().unwrap_or(&tmp));
-                let _ = std::fs::remove_file(&tmp);
-                for m in loaded {
-                    if m.record.len() == 2621 {
-                        self.macros.push(MacroRec { group: stem.clone(), record: m.record });
-                    }
-                }
-                if self.macros.len() > before {
-                    self.event_row = None;
-                    self.insert_for = None;
-                    self.recording = false;
-                    self.macro_sel = before;
-                    self.save_macros();
-                }
+            let stem = path.file_stem().unwrap_or_default().to_string_lossy();
+            if let Err(e) = self.change_library(|lib, _| lib.append_group(&stem, read_dat(&path)?)) {
+                self.notice = e.to_string();
             }
         }
     }
@@ -1135,6 +1125,33 @@ impl App {
     }
 
     fn draw_dialogs(&mut self, ctx: &egui::Context) {
+        if let Some((op, sel, mut name)) = self.group_dialog.take() {
+            let mut cancel = false;
+            let mut confirm = false;
+            egui::Modal::new(egui::Id::new("group_dialog")).show(ctx, |ui| {
+                ui.heading(match op {
+                    Edit::Create => "New group", Edit::Rename => "Rename group",
+                    Edit::Delete => "Delete group", _ => "Reset all groups",
+                });
+                if matches!(op, Edit::Create | Edit::Rename) {
+                    ui.text_edit_singleline(&mut name);
+                } else {
+                    if op == Edit::Delete { ui.label(format!("Group: {name}")); }
+                    ui.label("Unassigned macros will be deleted. Assigned macros move to Recovered.");
+                }
+                ui.horizontal(|ui| {
+                    confirm = ui.button("Confirm").clicked();
+                    cancel = ui.button("Cancel").clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape));
+                });
+            });
+            if confirm {
+                if let Err(e) = self.change_library(|lib, p| lib.edit(p, sel, op, &name)) {
+                    self.notice = e.to_string();
+                }
+            } else if !cancel {
+                self.group_dialog = Some((op, sel, name));
+            }
+        }
         if let Some((prefix, idx)) = self.color_for.clone() {
             let mut close = false;
             let mut apply = false;

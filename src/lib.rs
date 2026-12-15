@@ -1,6 +1,7 @@
 use anyhow::{bail, ensure, Context, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+pub mod library;
 
 // Device blocks (8 bytes each) at feature-report addresses.
 pub const ADDRESSES: [u16; 7] = [8, 16, 24, 32, 40, 48, 56];
