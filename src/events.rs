@@ -78,6 +78,24 @@ impl Event {
     }
 }
 
+// Vendor preset functions 33..=40 (Copy, Paste, My Computer, Undo, Lock PC,
+// Close Window, Select All, Search) from the installed constMacro.dat:
+// modifier down, key down, key up, modifier up, with vendor delays (ms).
+pub fn preset_events(code: i32) -> Option<Vec<Event>> {
+    const PRESETS: [[[u8; 8]; 4]; 8] = [
+        [[1,0xA2,0,0,0,0,0xDF,0],[1,0x43,0,0,0,0,0x5A,0],[2,0x43,0,0,0,0,0x26,0],[2,0xA2,0,0,0,0,0x14,0]],
+        [[1,0xA2,0,0,0,0,0xAB,0],[1,0x56,0,0,0,0,0x5F,0],[2,0x56,0,0,0,0,0x2F,0],[2,0xA2,0,0,0,0,0x14,0]],
+        [[1,0x5B,0,0,0,0,0xBA,0],[1,0x45,0,0,0,0,0x7C,0],[2,0x5B,0,0,0,0,0x06,0],[2,0x45,0,0,0,0,0x14,0]],
+        [[1,0xA2,0,0,0,0,0xAA,0],[1,0x5A,0,0,0,0,0x69,0],[2,0x5A,0,0,0,0,0x26,0],[2,0xA2,0,0,0,0,0x14,0]],
+        [[1,0x5B,0,0,0,0,0x69,0],[1,0x4C,0,0,0,0,0x80,0],[2,0x4C,0,0,0,0,0x1D,0],[2,0x5B,0,0,0,0,0x14,0]],
+        [[1,0xA4,0,0,0,0,0xE4,0],[1,0x73,0,0,0,0,0x69,0],[2,0xA4,0,0,0,0,0x13,0],[2,0x73,0,0,0,0,0x14,0]],
+        [[1,0xA2,0,0,0,0,0x99,0],[1,0x41,0,0,0,0,0x51,0],[2,0x41,0,0,0,0,0x1C,0],[2,0xA2,0,0,0,0,0x14,0]],
+        [[1,0xA2,0,0,0,0,0xCD,0],[1,0x46,0,0,0,0,0x64,0],[2,0x46,0,0,0,0,0x2F,0],[2,0xA2,0,0,0,0,0x14,0]],
+    ];
+    let rows = PRESETS.get((code - 33) as usize)?;
+    Some(rows.iter().map(|e| Event::read(&[], *e).unwrap()).collect())
+}
+
 pub fn xy(x: i16, y: i16) -> [u8; 8] {
     let mut e = [3 + 2 * u8::from(x >= 0) + u8::from(y >= 0), 0xf6, 0, 0, 0, 0, 0, 0];
     e[2..4].copy_from_slice(&x.unsigned_abs().to_le_bytes());
@@ -159,6 +177,16 @@ pub fn compile(events: &[Event], count: u8, address: usize) -> Result<(Vec<u8>, 
 mod tests {
     use super::*;
     use crate::library::MacroRec;
+    #[test]
+    fn preset_tables_match_const_macro_dat() {
+        let copy = preset_events(33).unwrap();
+        assert_eq!(copy.len(), 4);
+        assert_eq!(copy[0].dat, [1,0xA2,0,0,0,0,0xDF,0]);
+        assert_eq!(copy[1].dat[1], 0x43);
+        assert_eq!(preset_events(38).unwrap()[0].dat[1], 0xA4);
+        assert_eq!(preset_events(40).unwrap()[1].dat[1], 0x46);
+        assert!(preset_events(41).is_none() && preset_events(32).is_none());
+    }
     #[test]
     fn led_editor_round_trips_vendor_presets_and_reserved_bytes() {
         for preset in LED_PRESETS {

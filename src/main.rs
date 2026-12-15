@@ -21,6 +21,8 @@ const EXTENDED: &[(i32, &str)] = &[
     (16, "DPI +"), (17, "DPI -"), (19, "Office"), (20, "Game I"), (21, "Game II"), (22, "Game III"),
     (23, "Browser"), (24, "Media Player"), (25, "Mail"), (26, "Volume Up"), (27, "Volume Down"),
     (28, "Previous Track"), (29, "Next Track"), (30, "Mute"), (31, "Play/Pause"), (32, "Calculator"),
+    (33, "Copy"), (34, "Paste"), (35, "My Computer"), (36, "Undo"), (37, "Lock PC"),
+    (38, "Close Window"), (39, "Select All"), (40, "Search"),
 ];
 const SPEEDS: [u32; 11] = [1, 2, 4, 6, 8, 10, 12, 14, 16, 18, 20];
 const KEYS: [(f32, f32); 6] = [

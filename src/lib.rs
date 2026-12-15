@@ -28,6 +28,7 @@ fn device_to_ini(d: u8) -> i32 {
         other => other as i32,
     }
 }
+pub fn is_preset(v: i32) -> bool { (33..=40).contains(&v) }
 fn media_usage(v: i32) -> Option<u16> {
     Some(match v {
         23 => 0x0223, 24 => 0x0183, 25 => 0x018A, 26 => 0xE9, 27 => 0xEA,
@@ -43,6 +44,8 @@ pub fn vk_to_hid(vk: i32) -> Option<u8> {
         0x70..=0x7B => (vk - 0x70 + 58) as u8,
         0x0D => 40, 0x1B => 41, 0x08 => 42, 0x09 => 43, 0x20 => 44,
         0x26 => 82, 0x28 => 81, 0x25 => 80, 0x27 => 79,
+        0xA2 => 0xE0, 0xA0 => 0xE1, 0xA4 => 0xE2, 0x5B => 0xE3,
+        0xA3 => 0xE4, 0xA1 => 0xE5, 0xA5 => 0xE6, 0x5C => 0xE7,
         _ => return None,
     })
 }
@@ -191,16 +194,20 @@ fn apply_action(out: &mut Blocks, slot: usize, new: i32,
         }
         insert_stream(out, &body)?;
         out.get_mut(&352).unwrap()[3] += 8;
-    } else if new == 9 {
-        let (events, mode, times) = macro_events.get(&slot).context("Macro events not supplied")?;
-        ensure!(*mode <= 2, "Unsupported macro playback mode");
-        let hold = *mode == 2;
-        let count = if *mode == 0 { (*times).max(1) } else { 1 };
+    } else if new == 9 || is_preset(new) {
+        let (owned, mode, times) = if new == 9 {
+            let (e, m, t) = macro_events.get(&slot).context("Macro events not supplied")?;
+            (e.clone(), *m, *t)
+        } else { (events::preset_events(new).context("Unknown preset function")?, 0, 1) };
+        let events = &owned;
+        ensure!(mode <= 2, "Unsupported macro playback mode");
+        let hold = mode == 2;
+        let count = if mode == 0 { times.max(1) } else { 1 };
         let (_, offset) = stream_bytes(out)?;
         let (body, last_index) = events::compile(events, count, 1024 + offset)?;
         ensure!(offset + body.len() <= 255, "Macro body too large");
         let entry = [0, last_index as u8 | if hold { 0x80 } else { 0 }, 0xff, 0, 0, offset as u8,
-            if *mode == 1 { 0x84 } else { 0x04 }, 0, 0x0a, 0];
+            if mode == 1 { 0x84 } else { 0x04 }, 0, 0x0a, 0];
         write_bytes(out, addr, &entry)?;
         insert_stream(out, &body)?;
         if let Some(b) = out.get_mut(&352) { b[3] = b[3].saturating_add(body.len() as u8); }
@@ -313,7 +320,7 @@ pub fn validate(p: &Profile) -> Result<()> {
                 ensure!((0..=max).contains(&v), "Invalid {prefix}{i}");
             }
         }
-        ensure!(ini_to_device(kv).is_some() || (kv >= 4096 && vk_to_hid(kv & 0xff).is_some()), "Button assignment");
+        ensure!(ini_to_device(kv).is_some() || is_preset(kv) || (kv >= 4096 && vk_to_hid(kv & 0xff).is_some()), "Button assignment");
         ensure!(in_range(p, &format!("DPI_SET{i}"), 0, 16), "DPI stage");
         ensure!(in_range(p, &format!("DPI_SET_EN{i}"), 0, 1), "DPI enable");
         for c in ['R', 'G', 'B'] {
@@ -346,11 +353,24 @@ pub fn decode(raw: &Blocks, p: &mut Profile) -> Result<()> {
         let device = b8[slot] & 0x1f;
         p.insert(format!("LED_REACT_EN{i}"), ((b8[slot] >> 5) & 1) as i32);
         p.insert(format!("LED_REACT_TYPE{i}"), (b8[slot] >> 6) as i32);
-        let kv = if device == 15 { decode_media(raw, slot) }
+        let mut kv = if device == 15 { decode_media(raw, slot) }
             else if device == 14 {
                 if read_entry(raw, slot).is_some_and(|e| e[3] == 0xb7) { decode_shortcut(raw, slot)? } else { 9 }
             }
             else { device_to_ini(device) };
+        if kv == 9 {
+            if let (Some(entry), Ok((stream, _))) = (read_entry(raw, slot), stream_bytes(raw)) {
+                if let Ok(addr) = action_address(&entry) {
+                    let start = (addr - 1024) as usize;
+                    for code in 33..=40 {
+                        let evs = events::preset_events(code).unwrap();
+                        if let Ok((body, _)) = events::compile(&evs, 1, addr as usize) {
+                            if stream.get(start..start + body.len()) == Some(body.as_slice()) { kv = code; break; }
+                        }
+                    }
+                }
+            }
+        }
         p.insert(format!("K{i}"), kv);
         if kv == 9 && p[&format!("MACRO{i}")] < 0 {
             p.insert(format!("MACRO{i}"), 0);
@@ -429,9 +449,9 @@ pub fn encode_with_macros(raw: &Blocks, changes: &Profile,
         }
         let hold_mode = new == 9 && macro_events.get(&slot).is_some_and(|m| m.1 == 2);
         let device = if new >= 4096 { 14 }
-            else if new == 9 { if hold_mode { 14 } else { 13 } }
+            else if new == 9 || is_preset(new) { if hold_mode { 14 } else { 13 } }
             else { ini_to_device(new).context("Unsupported button function")? };
-        ensure!(new >= 4096 || media_usage(new).is_some() || ini_to_device(new).is_some(), "Unsupported button function");
+        ensure!(new >= 4096 || is_preset(new) || media_usage(new).is_some() || ini_to_device(new).is_some(), "Unsupported button function");
         if [23, 24, 25, 32].contains(&new) && media_usage(new).is_none() {
             bail!("Unsupported media function yet");
         }
@@ -456,7 +476,7 @@ pub fn encode_with_macros(raw: &Blocks, changes: &Profile,
         let b = out.get_mut(&24).unwrap();
         b[1] = (b[1] & !(1 << i)) | ((changes[&format!("DPI_SET_EN{i}")] as u8) << i);
     }
-    let has_body = |v: i32| v == 9 || v >= 4096;
+    let has_body = |v: i32| v == 9 || v >= 4096 || is_preset(v);
     let rebuild = changed_slots.iter().any(|&(_, i, new)|
         has_body(new) || has_body(current[&format!("K{i}")]));
     for &(slot, i, new) in &changed_slots {
@@ -655,6 +675,28 @@ mod tests {
             decode(&out, &mut back).unwrap();
             assert_eq!(back["LED_TYPE"], mode, "mode {mode}");
         }
+    }
+    #[test]
+    fn preset_functions_round_trip_with_vendor_bodies() {
+        let b = base();
+        let mut p = defaults();
+        decode(&b, &mut p).unwrap();
+        p.insert("K4".into(), 33);
+        let out = encode(&b, &p).unwrap();
+        assert_eq!(out[&8][4] & 31, 13);
+        let mut body = out[&1024].to_vec();
+        body.extend(out[&1032]);
+        assert_eq!(&body[..16], &[1,0,0xe0,0xe0,0x7f,0x00,0xda,0x06,0x26,0x06,0x14,0xe0,0,0,0,0]);
+        assert_eq!(read_entry(&out, 4).unwrap()[1], 5);
+        let mut back = defaults();
+        decode(&out, &mut back).unwrap();
+        assert_eq!(back["K4"], 33);
+        back.insert("K4".into(), 38);
+        let out2 = encode(&out, &back).unwrap();
+        let mut back2 = defaults();
+        decode(&out2, &mut back2).unwrap();
+        assert_eq!(back2["K4"], 38);
+        assert_eq!(out2[&352][3], 16);
     }
     #[test]
     fn extended_buttons() {
