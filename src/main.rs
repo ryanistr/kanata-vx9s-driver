@@ -37,7 +37,7 @@ fn key_label(v: i32) -> String {
         let vk = (v & 0xff) as u8;
         let mut parts: Vec<String> = ["Ctrl", "Shift", "Alt", "Win"]
             .iter().enumerate().filter(|(b, _)| (mods >> b) & 1 == 1).map(|(_, n)| n.to_string()).collect();
-        parts.push(if vk.is_ascii_alphanumeric() { (vk as char).to_string() } else { format!("VK{vk}") });
+        parts.push(shortcut_name(vk));
         return parts.join("+");
     }
     if (1..=6).contains(&v) {
@@ -590,17 +590,23 @@ impl App {
                             for n in 1..=6 {
                                 if ui.button(NAMES[n as usize]).clicked() { chosen = Some(n); }
                             }
-                            for &(n, name) in EXTENDED {
-                                if ui.button(name).clicked() { chosen = Some(n); }
+                            for (title, entries) in [("Extend", &EXTENDED[..6]), ("Media", &EXTENDED[10..]), ("Profiles Selection", &EXTENDED[6..10])] {
+                                ui.menu_button(title, |ui| {
+                                    for &(n, name) in entries {
+                                        if ui.button(name).clicked() { chosen = Some(n); }
+                                    }
+                                });
                             }
                             if ui.button("Shortcut…").clicked() { shortcut = true; }
                             ui.separator();
+                            egui::ScrollArea::vertical().max_height(160.0).show(ui, |ui| {
                             ui.label("Macro:");
                             for (idx, m) in self.macros.iter().enumerate() {
                                 if ui.button(format!("{} / {}", m.group, macro_name(&m.record))).clicked() {
                                     macro_pick = Some(idx);
                                 }
                             }
+                            });
                         });
                     });
                 if let Some(n) = chosen {
@@ -613,15 +619,11 @@ impl App {
                 } else if shortcut {
                     self.open_menu = None;
                     self.shortcut_for = Some(i);
-                    self.shortcut_key.clear();
-                    self.shortcode_reset();
+                    self.shortcut_key = if v >= 4096 { shortcut_name(v as u8) } else { String::new() };
+                    self.shortcut_mods = std::array::from_fn(|b| v >= 4096 && v & (1 << (8 + b)) != 0);
                 }
             }
         }
-    }
-
-    fn shortcode_reset(&mut self) {
-        self.shortcut_mods = [false; 4];
     }
 
     fn draw_advanced(&mut self, ui: &mut egui::Ui) {
@@ -811,20 +813,16 @@ impl App {
             let mut mode = self.macros[self.macro_sel].record[60] as i32;
             let mut times = self.macros[self.macro_sel].record[61].max(1) as i32;
             let mut dirty = false;
-            let modes = ["Cycle until the key released", "Cycle until the key clicked again", "Specified cycle times"];
-            for (i, text) in modes.iter().enumerate() {
+            let modes = [(2, "Cycle until the key released"), (1, "Cycle until the key clicked again"), (0, "Specified cycle times")];
+            for (i, (code, text)) in modes.into_iter().enumerate() {
                 let y = 196.0 + 40.0 * i as f32;
-                let mark = if mode == i as i32 { "●" } else { "○" };
-                ui.put(self.rect(742.0, y - 10.0, 20.0, 20.0),
-                    egui::Label::new(egui::RichText::new(mark).color(egui::Color32::WHITE).size(15.0)));
-                ui.put(self.rect(762.0, y - 10.0, 220.0, 20.0),
-                    egui::Label::new(egui::RichText::new(*text).color(egui::Color32::WHITE).size(14.0)));
-                if ui.put(self.rect(742.0, y - 12.0, 250.0, 24.0), invisible_btn()).clicked() {
-                    mode = i as i32;
+                let width = if code == 0 { 158.0 } else { 250.0 };
+                if ui.put(self.rect(742.0, y - 12.0, width, 24.0), egui::RadioButton::new(mode == code, text)).clicked() {
+                    mode = code;
                     dirty = true;
                 }
             }
-            if ui.put(self.rect(904.0, 262.0, 70.0, 20.0),
+            if mode == 0 && ui.put(self.rect(904.0, 262.0, 70.0, 20.0),
                 egui::DragValue::new(&mut times).range(1..=255)).changed() {
                 dirty = true;
             }
@@ -979,8 +977,8 @@ impl App {
                 let px = PROFILES_X[self.index];
                 ui.painter().image(down.id(), self.rect(px - 33.0, 620.0, 66.0, 70.0),
                     egui::Rect::from_min_max(
-                        egui::Pos2::new((PROFILES_X[0] - 33.0) / 1024.0, 620.0 / 737.0),
-                        egui::Pos2::new((PROFILES_X[0] + 33.0) / 1024.0, 690.0 / 737.0)), egui::Color32::WHITE);
+                        egui::Pos2::new((px - 33.0) / 1024.0, 620.0 / 737.0),
+                        egui::Pos2::new((px + 33.0) / 1024.0, 690.0 / 737.0)), egui::Color32::WHITE);
                 // Drag region (top strip, excluding caption buttons).
                 let drag = ui.interact(self.rect(0.0, 0.0, 930.0, 60.0), egui::Id::new("drag"), egui::Sense::drag());
                 if drag.drag_started() {
@@ -999,6 +997,8 @@ impl App {
                     self.label(ui, *x, 89.0, TABS[i], egui::Color32::WHITE);
                     if ui.put(self.rect(x - 66.0, 66.0, 135.0, 46.0), invisible_btn()).clicked() && !self.busy {
                         self.tab = i;
+                        self.open_menu = None;
+                        self.recording = false;
                     }
                 }
                 for (i, x) in PROFILES_X.iter().enumerate() {
@@ -1102,25 +1102,22 @@ impl App {
                     ui.checkbox(&mut self.shortcut_mods[b], *name);
                 }
                 ui.horizontal(|ui| {
-                    ui.label("Key (one letter/digit):");
+                    ui.label("Key:");
                     ui.text_edit_singleline(&mut self.shortcut_key);
                 });
+                ui.label("A–Z, 0–9, F1–F12, Enter, Esc, Backspace, Tab, Space");
+                ui.label("Up, Down, Left, Right · Up to two modifiers");
+                let valid = shortcut_vk(&self.shortcut_key).is_some()
+                    && self.shortcut_mods.iter().filter(|m| **m).count() <= 2;
                 ui.horizontal(|ui| {
-                    if ui.button("OK").clicked() { apply = true; }
+                    if ui.add_enabled(valid, egui::Button::new("OK")).clicked() { apply = true; }
                     if ui.button("Cancel").clicked() { close = true; }
                 });
             });
             if apply {
-                let text = self.shortcut_key.trim().to_uppercase();
-                let mut chars = text.chars();
-                if let (Some(ch), None) = (chars.next(), chars.next()) {
-                    let vk = ch as i32;
-                    if vx9s_standalone::packet(0, 0, 0, 0, 0)[0] == 7 && vk_to_hid_pub(vk) {
-                        let mask: i32 = self.shortcut_mods.iter().enumerate().filter(|(_, v)| **v).map(|(b, _)| 1 << b).sum();
-                        self.p.insert(format!("K{i}"), 4096 | (mask << 8) | vk);
-                    } else {
-                        self.notice = "Enter one letter or digit".into();
-                    }
+                if let Some(vk) = shortcut_vk(&self.shortcut_key) {
+                    let mask: i32 = self.shortcut_mods.iter().enumerate().filter(|(_, v)| **v).map(|(b, _)| 1 << b).sum();
+                    self.p.insert(format!("K{i}"), 4096 | (mask << 8) | vk);
                 }
                 self.shortcut_for = None;
             }
@@ -1173,16 +1170,19 @@ impl eframe::App for App {
     }
 }
 
-fn vk_to_hid_pub(vk: i32) -> bool {
-    vx9s_standalone::DPI.len() == 17 && (vk_to_hid(vk).is_some())
+fn shortcut_name(vk: u8) -> String {
+    match vk {
+        0x70..=0x7b => format!("F{}", vk - 0x70 + 1),
+        13 => "Enter".into(), 27 => "Esc".into(), 8 => "Backspace".into(),
+        9 => "Tab".into(), 32 => "Space".into(),
+        37 => "Left".into(), 38 => "Up".into(), 39 => "Right".into(), 40 => "Down".into(),
+        _ if vk.is_ascii_alphanumeric() => (vk as char).to_string(),
+        _ => format!("VK{vk}"),
+    }
 }
-fn vk_to_hid(vk: i32) -> Option<u8> {
-    Some(match vk {
-        0x41..=0x5A => (vk - 0x41 + 4) as u8,
-        0x30 => 0x27,
-        0x31..=0x39 => (vk - 0x31 + 0x1E) as u8,
-        _ => return None,
-    })
+fn shortcut_vk(text: &str) -> Option<i32> {
+    (0..=255).find(|&vk| vx9s_standalone::vk_to_hid(vk).is_some()
+        && shortcut_name(vk as u8).eq_ignore_ascii_case(text.trim()))
 }
 
 struct Hit;

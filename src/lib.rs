@@ -33,7 +33,7 @@ fn media_usage(v: i32) -> Option<u16> {
         _ => return None,
     })
 }
-fn vk_to_hid(vk: i32) -> Option<u8> {
+pub fn vk_to_hid(vk: i32) -> Option<u8> {
     Some(match vk {
         0x41..=0x5A => (vk - 0x41 + 4) as u8,
         0x30 => 0x27,
@@ -188,7 +188,7 @@ fn apply_action(out: &mut Blocks, values: &Profile, i: usize, slot: usize, new: 
     let was_action = media_usage(old).is_some() || old >= 4096 || old == 9;
     if was_action && new != old {
         let old_entry = read_entry(out, slot);
-        write_bytes(out, addr, &[0u8; 16])?;
+        write_bytes(out, addr, &[0u8; 10])?;
         if old >= 4096 && new < 4096 {
             remove_stream(out, 8)?;
             if let Some(b) = out.get_mut(&352) { b[3] = b[3].saturating_sub(8); }
@@ -211,7 +211,7 @@ fn apply_action(out: &mut Blocks, values: &Profile, i: usize, slot: usize, new: 
         let mut usages: Vec<u8> = (0..4).filter(|b| (mods >> b) & 1 == 1).map(|b| 0xE0 + b as u8).collect();
         usages.push(hid);
         ensure!(usages.len() <= 3, "Shortcut uses at most two modifiers");
-        let entry = [0, 0x80 | usages.len() as u8, 0xff, 0xb7, 0, 0, 4, 0, 0x80, 0, 0, 0];
+        let entry = [0, 0x80 | usages.len() as u8, 0xff, 0xb7, 0, 0, 4, 0, 0x80, 0];
         write_bytes(out, addr, &entry)?;
         if old >= 4096 {
             shortcut_table(out, Some(&usages), false, true)?;
@@ -241,7 +241,7 @@ fn apply_action(out: &mut Blocks, values: &Profile, i: usize, slot: usize, new: 
         let (body, last_index) = compile_macro(events, count)?;
         ensure!(body.len() <= 255, "Macro body too large");
         let entry = [0, last_index as u8 | if hold { 0x80 } else { 0 }, 0xff, 0, 0, 0,
-            if *mode == 1 { 0x84 } else { 0x04 }, 0, 0x0a, 0, 0, 0, 0, 0, 0, 0];
+            if *mode == 1 { 0x84 } else { 0x04 }, 0, 0x0a, 0];
         write_bytes(out, addr, &entry)?;
         insert_stream(out, &body)?;
         if let Some(b) = out.get_mut(&352) { b[3] = b[3].saturating_add(body.len() as u8); }
@@ -651,6 +651,22 @@ mod tests {
         let mut back = defaults();
         decode(&out, &mut back).unwrap();
         assert_eq!(back["K4"], 26);
+    }
+    #[test]
+    fn replacing_action_preserves_next_slot() {
+        let mut b = base();
+        let next = [0, 0, 0xff, 0xcd, 0, 0, 4, 0, 0, 0];
+        write_bytes(&mut b, entry_addr(4), &next).unwrap();
+        b.get_mut(&8).unwrap()[4] = 0x2f;
+        let mut p = defaults();
+        decode(&b, &mut p).unwrap();
+        p.insert("K5".into(), 4096 | 0x7b);
+        let out = encode(&b, &p).unwrap();
+        assert_eq!(&read_entry(&out, 4).unwrap()[..10], &next);
+        assert_eq!(out[&1024][3], 69);
+        p.insert("K5".into(), 4);
+        let restored = encode(&out, &p).unwrap();
+        assert_eq!(&read_entry(&restored, 4).unwrap()[..10], &next);
     }
     #[test]
     fn shortcut_ctrl_c() {
