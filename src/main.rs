@@ -1,0 +1,1162 @@
+// VX9S Standalone — native Windows GUI (eframe/egui) over the lib codec.
+#![cfg(windows)]
+
+use anyhow::{bail, Context, Result};
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::sync::mpsc::{channel, Receiver};
+use std::time::Duration;
+use vx9s_standalone::{decode, defaults, encode_with_macros, packet, validate, Blocks, Profile, Store};
+
+const NAMES: [&str; 7] = ["", "Left Click", "Middle Click", "Right Click", "Backward", "Forward", "DPI Loop"];
+const MODES: [&str; 14] = [
+    "DPI Breathing Effect", "Cycle Breathing Effect", "Light On", "Flowing Water Effect",
+    "Mono Water Effect", "Comet Streak", "Neon", "Ambilight", "Flicker", "Star Trek",
+    "Ripple", "Enraptured", "Button Response", "LED Off",
+];
+const TABS: [&str; 4] = ["Base Setting", "Macro", "Advanced Setting", "LED Setting"];
+const TAB_FILES: [&str; 4] = ["main", "mac", "advanced", "led"];
+const EXTENDED: &[(i32, &str)] = &[
+    (12, "Show Desktop"), (13, "Double Click"), (14, "Rapid Fire"), (15, "LED Loop"),
+    (16, "DPI +"), (17, "DPI -"), (19, "Office"), (20, "Game I"), (21, "Game II"), (22, "Game III"),
+    (23, "Browser"), (24, "Media Player"), (25, "Mail"), (26, "Volume Up"), (27, "Volume Down"),
+    (28, "Previous Track"), (29, "Next Track"), (30, "Mute"), (31, "Play/Pause"), (32, "Calculator"),
+];
+const SPEEDS: [u32; 11] = [1, 2, 4, 6, 8, 10, 12, 14, 16, 18, 20];
+const KEYS: [(f32, f32); 6] = [
+    (350.0, 253.0), (350.0, 328.0), (350.0, 401.0),
+    (822.0, 253.0), (822.0, 328.0), (822.0, 401.0),
+];
+const PROFILES_X: [f32; 4] = [57.0, 148.0, 240.0, 332.0];
+const SLOTS_HERE: [usize; 6] = [0, 2, 1, 5, 4, 3];
+const TAB_X: [f32; 4] = [100.0, 270.0, 750.0, 920.0];
+
+fn key_label(v: i32) -> String {
+    if v >= 4096 {
+        let mods = (v >> 8) & 15;
+        let vk = (v & 0xff) as u8;
+        let mut parts: Vec<String> = ["Ctrl", "Shift", "Alt", "Win"]
+            .iter().enumerate().filter(|(b, _)| (mods >> b) & 1 == 1).map(|(_, n)| n.to_string()).collect();
+        parts.push(if vk.is_ascii_alphanumeric() { (vk as char).to_string() } else { format!("VK{vk}") });
+        return parts.join("+");
+    }
+    if (1..=6).contains(&v) {
+        return NAMES[v as usize].to_string();
+    }
+    EXTENDED.iter().find(|(c, _)| *c == v).map(|(_, n)| n.to_string()).unwrap_or_else(|| format!("Custom ({v})"))
+}
+
+fn data_dir() -> PathBuf {
+    let base = std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."));
+    base.join("VX9S-Standalone")
+}
+
+// ---------- HID transport ----------
+fn open_mouse() -> Result<hidapi::HidDevice> {
+    let api = hidapi::HidApi::new()?;
+    let mut found = None;
+    for info in api.device_list() {
+        if info.vendor_id() == 0x30fa && info.product_id() == 0x1040
+            && info.usage_page() == 0xff01 && info.usage() == 1 && info.interface_number() == 1 {
+            if found.is_some() { bail!("Connect one VX9S"); }
+            found = Some(info.path().to_path_buf());
+        }
+    }
+    let path = found.context("Connect one VX9S")?;
+    api.open_path(&path)
+}
+
+fn read_block(dev: &hidapi::HidDevice, address: u16) -> Result<[u8; 8]> {
+    let mut out = [0u8; 8];
+    for i in 0..8u8 {
+        dev.send_feature_report(&packet(5, i, address, 0, 7))?;
+        std::thread::sleep(Duration::from_millis(4));
+        let mut buf = [7u8; 8];
+        dev.get_feature_report(&mut buf)?;
+        out[i as usize] = buf[1];
+    }
+    dev.send_feature_report(&packet(0, 0, 0, 0, 0))?;
+    Ok(out)
+}
+
+const TERMINATOR: [u8; 8] = [1, 0, 0x9b, 4, 0x7f, 0, 0x14, 4];
+
+fn snapshot(dev: &hidapi::HidDevice) -> Result<Blocks> {
+    let mut out = Blocks::new();
+    let mut addrs: Vec<u16> = vec![8, 16, 24, 32, 40, 48, 56, 104, 110, 112, 120, 127];
+    addrs.extend((152..720).step_by(8));
+    for a in addrs {
+        out.insert(a, read_block(dev, a)?);
+    }
+    let mut addr = 1024u16;
+    while addr < 2048 {
+        out.insert(addr, read_block(dev, addr)?);
+        let stream: Vec<u8> = (1024..=addr).step_by(8).flat_map(|a| out[&a]).collect();
+        if addr >= 1072 && stream.windows(8).any(|w| w == TERMINATOR) {
+            break;
+        }
+        addr += 8;
+    }
+    Ok(out)
+}
+
+fn block_packets(address: u16, data: &[u8; 8]) -> Vec<[u8; 8]> {
+    let last = (data.len() - 1) as u8;
+    let mut v: Vec<[u8; 8]> = data.iter().enumerate().map(|(i, b)| packet(3, i as u8, address, *b, last)).collect();
+    v.push(packet(9, 0, address, 0, last));
+    v.push(packet(0, 0, address, 0, 0));
+    v
+}
+
+fn send(dev: &hidapi::HidDevice, report: &[u8; 8]) -> Result<()> {
+    dev.send_feature_report(report)?;
+    std::thread::sleep(Duration::from_millis(4));
+    Ok(())
+}
+
+fn commit(dev: &hidapi::HidDevice, blocks: &Blocks) -> Result<()> {
+    for (addr, data) in blocks.iter() {
+        for report in block_packets(*addr, data) {
+            send(dev, &report)?;
+        }
+    }
+    send(dev, &packet(16, 0, 0, 0, 0))?;
+    std::thread::sleep(Duration::from_millis(25));
+    send(dev, &packet(0, 0, 0, 0, 0))?;
+    std::thread::sleep(Duration::from_millis(120));
+    Ok(())
+}
+
+fn same(a: &Blocks, b: &Blocks) -> bool {
+    let zero = [0u8; 8];
+    a.keys().chain(b.keys()).all(|k| a.get(k).unwrap_or(&zero) == b.get(k).unwrap_or(&zero))
+}
+
+fn apply_direct(expected: Blocks, changes: &Profile,
+                macro_events: &BTreeMap<usize, (Vec<(u8, i32, i32)>, u8)>) -> Result<Blocks> {
+    let dev = open_mouse()?;
+    let original = snapshot(&dev)?;
+    if !same(&expected, &original) {
+        bail!("Device settings changed. Reload before applying.");
+    }
+    let target = encode_with_macros(&original, changes, macro_events)?;
+    let dirty: Blocks = target.iter()
+        .filter(|(a, b)| *b != original.get(a).copied().unwrap_or([0; 8]))
+        .map(|(a, b)| (*a, *b)).collect();
+    if dirty.is_empty() {
+        return Ok(original);
+    }
+    let result = (|| -> Result<()> {
+        commit(&dev, &dirty)?;
+        if !same(&snapshot(&dev)?, &target) {
+            bail!("Device readback mismatch");
+        }
+        Ok(())
+    })();
+    if let Err(e) = result {
+        let rollback: Blocks = dirty.keys().filter_map(|a| original.get(a).map(|b| (*a, *b))).collect();
+        commit(&dev, &rollback)?;
+        if !same(&snapshot(&dev)?, &original) {
+            bail!("Restore failed; reapply the vendor profile");
+        }
+        return Err(e);
+    }
+    Ok(target)
+}
+
+// ---------- Windows settings ----------
+fn spi_get(code: u32) -> u32 {
+    let mut value: u32 = 0;
+    unsafe {
+        windows_sys::Win32::UI::WindowsAndMessaging::SystemParametersInfoW(
+            code, 0, &mut value as *mut u32 as *mut core::ffi::c_void, 0);
+    }
+    value
+}
+fn windows_settings() -> (i32, i32) {
+    let speed = spi_get(112);
+    let dpi = (1..=11).min_by_key(|i| (SPEEDS[(i - 1) as usize] as i32 - speed as i32).abs()).unwrap_or(6);
+    let wheel = spi_get(104).clamp(1, 11) as i32;
+    (dpi, wheel)
+}
+fn spi_set(code: u32, param: usize, value: usize) -> Result<()> {
+    let ok = unsafe {
+        windows_sys::Win32::UI::WindowsAndMessaging::SystemParametersInfoW(
+            code, param as u32, value as *mut core::ffi::c_void, 3)
+    };
+    if ok == 0 { bail!("Windows settings update failed"); }
+    Ok(())
+}
+
+// ---------- Macro DAT files ----------
+#[derive(Clone)]
+struct MacroRec {
+    group: String,
+    record: Vec<u8>,
+}
+fn macro_name(record: &[u8]) -> String {
+    let bytes: Vec<u8> = record.iter().take(60).collect();
+    let units: Vec<u16> = bytes.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+    let s: String = units.iter().take_while(|u| **u != 0).filter_map(|u| char::from_u32(*u as u32)).collect();
+    if s.is_empty() { "Macro".to_string() } else { s }
+}
+fn rec_events(record: &[u8]) -> Vec<[u8; 8]> {
+    let count = record.get(63).copied().unwrap_or(0) as usize;
+    (0..count.min(255))
+        .map(|i| {
+            let mut e = [0u8; 8];
+            if let Some(s) = record.get(81 + i * 8..89 + i * 8) { e.copy_from_slice(s); }
+            e
+        })
+        .collect()
+}
+fn rec_set_events(record: &mut [u8], events: &[[u8; 8]]) {
+    record[63] = events.len().min(255) as u8;
+    for b in &mut record[81..] { *b = 0; }
+    for (i, e) in events.iter().enumerate().take(255) {
+        record[81 + i * 8..89 + i * 8].copy_from_slice(e);
+    }
+}
+fn load_macros(folder: &std::path::Path) -> Vec<MacroRec> {
+    let mut out = Vec::new();
+    if let Ok(entries) = std::fs::read_dir(folder) {
+        let mut files: Vec<PathBuf> = entries.flatten().map(|e| e.path())
+            .filter(|p| p.extension().is_some_and(|x| x == "dat")).collect();
+        files.sort();
+        for f in files {
+            if let Ok(text) = std::fs::read_to_string(&f) {
+                for line in text.lines() {
+                    if line.len() == 7865 && line.as_bytes().get(1) == Some(&b'=') {
+                        let digits = &line[2..];
+                        if digits.bytes().all(|b| b.is_ascii_digit()) {
+                            let rec: Vec<u8> = digits.as_bytes().chunks(3)
+                                .filter_map(|c| std::str::from_utf8(c).ok().and_then(|s| s.parse().ok())).collect();
+                            if rec.len() == 2621 {
+                                out.push(MacroRec { group: f.file_stem().unwrap_or_default().to_string_lossy().into_owned(), record: rec });
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if out.is_empty() {
+        let mut rec = vec![0u8; 2621];
+        rec[0..6].copy_from_slice("New".encode_utf16().flat_map(|u| u.to_le_bytes()).collect::<Vec<_>>().as_slice());
+        rec[61] = 1;
+        rec[76] = 10;
+        out.push(MacroRec { group: "Custom".into(), record: rec });
+    }
+    out
+}
+fn save_group(folder: &std::path::Path, group: &str, recs: &[MacroRec]) -> Result<()> {
+    std::fs::create_dir_all(folder)?;
+    let mut lines = vec!["[Init]".to_string(), "DAT_VER=3".to_string(), "[Macros]".to_string(), format!("macroNum={}", recs.len())];
+    for (i, r) in recs.iter().enumerate() {
+        let digits: String = r.record.iter().map(|b| format!("{b:03}")).collect();
+        lines.push(format!("{i}={digits}"));
+    }
+    std::fs::write(folder.join(format!("{group}.dat")), lines.join("\r\n") + "\r\n")?;
+    Ok(())
+}
+fn describe_event(e: &[u8; 8]) -> String {
+    let key = match e[1] {
+        240 => "Left Click".to_string(),
+        241 => "Right Click".to_string(),
+        242 => "Middle Click".to_string(),
+        48..=57 | 65..=90 => (*e.get(1).unwrap_or(&0) as char).to_string(),
+        k => format!("VK {k:02X}"),
+    };
+    let dir = if e[0] == 1 { "Down" } else if e[0] == 2 { "Up" } else { "?" };
+    format!("{dir}  {key}   {} ms", u16::from_le_bytes([e[6], e[7]]))
+}
+fn vk_from_key(key: egui::Key) -> Option<i32> {
+    use egui::Key::*;
+    Some(match key {
+        A => 0x41, B => 0x42, C => 0x43, D => 0x44, E => 0x45, F => 0x46, G => 0x47, H => 0x48,
+        I => 0x49, J => 0x4A, K => 0x4B, L => 0x4C, M => 0x4D, N => 0x4E, O => 0x4F, P => 0x50,
+        Q => 0x51, R => 0x52, S => 0x53, T => 0x54, U => 0x55, V => 0x56, W => 0x57, X => 0x58,
+        Y => 0x59, Z => 0x5A,
+        Num0 => 0x30, Num1 => 0x31, Num2 => 0x32, Num3 => 0x33, Num4 => 0x34,
+        Num5 => 0x35, Num6 => 0x36, Num7 => 0x37, Num8 => 0x38, Num9 => 0x39,
+        F1 => 0x70, F2 => 0x71, F3 => 0x72, F4 => 0x73, F5 => 0x74, F6 => 0x75,
+        F7 => 0x76, F8 => 0x77, F9 => 0x78, F10 => 0x79, F11 => 0x7A, F12 => 0x7B,
+        Escape => 0x1B, Enter => 0x0D, Space => 0x20, Backspace => 0x08, Tab => 0x09,
+        ArrowUp => 0x26, ArrowDown => 0x28, ArrowLeft => 0x25, ArrowRight => 0x27,
+        _ => return None,
+    })
+}
+
+// ---------- App ----------
+enum Pending { Reload, Apply }
+struct App {
+    store: Store,
+    p: Profile,
+    index: usize,
+    tab: usize,
+    stage: usize,
+    raw: Option<Blocks>,
+    notice: String,
+    busy: bool,
+    rx: Option<Receiver<(Pending, Result<Blocks, String>)>>,
+    textures: BTreeMap<String, egui::TextureHandle>,
+    open_menu: Option<String>,
+    macros: Vec<MacroRec>,
+    macro_sel: usize,
+    recording: bool,
+    shortcut_for: Option<usize>,
+    shortcut_key: String,
+    shortcut_mods: [bool; 4],
+    insert_for: Option<usize>,
+    insert_key: String,
+    insert_delay: String,
+    color_for: Option<(String, usize)>,
+    color_val: egui::Color32,
+}
+
+fn load_texture(ctx: &egui::Context, name: &str, bytes: &[u8]) -> egui::TextureHandle {
+    let img = image::load_from_memory(bytes).expect("skin image").to_rgba8();
+    let (w, h) = img.dimensions();
+    let color = egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], img.as_raw());
+    ctx.load_texture(name, color, egui::TextureOptions::default())
+}
+
+impl App {
+    fn new(cc: &eframe::CreationContext<'_>) -> Self {
+        let ctx = &cc.egui_ctx;
+        ctx.set_visuals(egui::Visuals::dark());
+        let mut textures = BTreeMap::new();
+        for (tab, name) in TAB_FILES.iter().enumerate() {
+            for state in ["normal", "down"] {
+                let bytes: &[u8] = match (tab, state) {
+                    (0, "normal") => include_bytes!("../assets/main_normal.jpg"),
+                    (0, _) => include_bytes!("../assets/main_down.jpg"),
+                    (1, "normal") => include_bytes!("../assets/mac_normal.jpg"),
+                    (1, _) => include_bytes!("../assets/mac_down.jpg"),
+                    (2, "normal") => include_bytes!("../assets/advanced_normal.jpg"),
+                    (2, _) => include_bytes!("../assets/advanced_down.jpg"),
+                    (_, "normal") => include_bytes!("../assets/led_normal.jpg"),
+                    _ => include_bytes!("../assets/led_down.jpg"),
+                };
+                textures.insert(format!("{name}_{state}"), load_texture(ctx, &format!("{name}_{state}"), bytes));
+            }
+        }
+        let dir = data_dir();
+        let mut store = Store::default();
+        if let Ok(text) = std::fs::read_to_string(dir.join("profiles.json")) {
+            if let Ok(s) = serde_json::from_str::<Store>(&text) {
+                if s.profiles.iter().all(|p| validate(p).is_ok()) {
+                    store = s;
+                }
+            }
+        }
+        let active = store.active;
+        let p = store.profiles[active].clone();
+        let macros = load_macros(&dir.join("macros"));
+        let mut app = App {
+            store, p, index: active, tab: 0, stage: 0, raw: None,
+            notice: String::new(), busy: false, rx: None,
+            textures, open_menu: None, macros, macro_sel: 0,
+            recording: false, shortcut_for: None, shortcut_key: String::new(),
+            shortcut_mods: [false; 4], insert_for: None, insert_key: String::new(), insert_delay: "50".into(),
+            color_for: None, color_val: egui::Color32::WHITE,
+        };
+        app.stage = app.p["DPI_LEVEL"] as usize;
+        app.start_reload();
+        app
+    }
+
+    fn persist(&self) -> Result<()> {
+        let dir = data_dir();
+        std::fs::create_dir_all(&dir)?;
+        let tmp = dir.join("profiles.tmp");
+        std::fs::write(&tmp, serde_json::to_string_pretty(&self.store)?)?;
+        std::fs::rename(tmp, dir.join("profiles.json"))?;
+        Ok(())
+    }
+
+    fn start_reload(&mut self) {
+        let (tx, rx) = channel();
+        self.rx = Some(rx);
+        self.busy = true;
+        std::thread::spawn(move || {
+            let r = (|| -> Result<Blocks, String> {
+                let dev = open_mouse().map_err(|e| e.to_string())?;
+                snapshot(&dev).map_err(|e| e.to_string())
+            })();
+            let _ = tx.send((Pending::Reload, r));
+        });
+    }
+
+    fn reload_done(&mut self, result: Result<Blocks, String>) {
+        self.busy = false;
+        match result {
+            Ok(raw) => {
+                let mut values = self.p.clone();
+                if decode(&raw, &mut values).is_ok() {
+                    let (dpi, wheel) = windows_settings();
+                    values.insert("DPI_SPEED".into(), dpi);
+                    values.insert("WHEEL_SPEED".into(), wheel);
+                    if validate(&values).is_ok() {
+                        self.p = values;
+                        self.store.profiles[self.index] = self.p.clone();
+                        self.raw = Some(raw);
+                        self.stage = self.p["DPI_LEVEL"] as usize;
+                        self.notice = String::new();
+                        return;
+                    }
+                }
+                self.notice = "Could not decode device settings · Click USB to retry".into();
+            }
+            Err(e) => {
+                self.notice = format!("{e} · Click USB to reconnect");
+            }
+        }
+    }
+
+    fn reset_profile(&mut self) {
+        self.p = defaults();
+        self.stage = self.p["DPI_LEVEL"] as usize;
+        self.notice.clear();
+    }
+
+    fn start_apply(&mut self) {
+        let Some(raw) = self.raw.clone() else {
+            self.notice = "Connect one VX9S and click USB to reconnect.".into();
+            return;
+        };
+        if let Err(e) = validate(&self.p) {
+            self.notice = e.to_string();
+            return;
+        }
+        let old = self.store.profiles[self.store.active].clone();
+        let new = self.p.clone();
+        let mut macro_events: BTreeMap<usize, (Vec<(u8, i32, i32)>, u8)> = BTreeMap::new();
+        for i in 0..6 {
+            if new[&format!("K{i}")] == 9 {
+                let idx = new[&format!("MACRO{i}")] as usize;
+                if idx >= self.macros.len() {
+                    self.notice = "Macro assignment not found in local macro library".into();
+                    return;
+                }
+                let rec = &self.macros[idx].record;
+                let events = rec_events(rec).iter()
+                    .map(|e| (e[0], e[1] as i32, u16::from_le_bytes([e[6], e[7]]) as i32)).collect();
+                macro_events.insert(SLOTS_HERE[i], (events, rec[76]));
+            }
+        }
+        let (tx, rx) = channel();
+        self.rx = Some(rx);
+        self.busy = true;
+        self.notice = "Writing and reading back…".into();
+        std::thread::spawn(move || {
+            let r = apply_direct(raw, &new, &macro_events).map_err(|e| e.to_string());
+            let _ = tx.send((Pending::Apply, r));
+        });
+        let _ = old;
+    }
+
+    fn apply_done(&mut self, result: Result<Blocks, String>) {
+        self.busy = false;
+        match result {
+            Ok(raw) => {
+                // Windows DPI/wheel settings for changed host keys.
+                let old = self.store.profiles[self.store.active].clone();
+                let mut host_err: Option<String> = None;
+                if old["DPI_SPEED"] != self.p["DPI_SPEED"] {
+                    if let Err(e) = spi_set(113, 0, SPEEDS[(self.p["DPI_SPEED"] - 1) as usize] as usize) {
+                        host_err = Some(e.to_string());
+                    }
+                }
+                if old["WHEEL_SPEED"] != self.p["WHEEL_SPEED"] {
+                    if let Err(e) = spi_set(105, self.p["WHEEL_SPEED"] as usize, 0) {
+                        host_err = Some(e.to_string());
+                    }
+                }
+                let mut values = self.p.clone();
+                if decode(&raw, &mut values).is_ok() {
+                    self.p = values;
+                }
+                self.store.active = self.index;
+                self.store.profiles[self.index] = self.p.clone();
+                match self.persist() {
+                    Ok(()) => {}
+                    Err(e) => {
+                        self.notice = format!("Profile save failed: {e}");
+                        return;
+                    }
+                }
+                self.raw = Some(raw);
+                self.notice = host_err.map(|e| format!("Device verified. {e}")).unwrap_or_else(|| "Verified by USB readback · Click USB to reload".into());
+            }
+            Err(e) => {
+                self.notice = format!("{e} · Click USB to reload device settings");
+            }
+        }
+    }
+
+    fn rect(&self, x: f32, y: f32, w: f32, h: f32) -> egui::Rect {
+        egui::Rect::from_min_size(egui::Pos2::new(x, y), egui::Vec2::new(w, h))
+    }
+
+    fn label(&self, ui: &mut egui::Ui, x: f32, y: f32, text: &str, color: egui::Color32) {
+        let r = self.rect(x - 60.0, y - 10.0, 120.0, 20.0);
+        ui.put(r, egui::Label::new(egui::RichText::new(text).color(color).size(15.0)).halign(egui::Align::Center));
+    }
+
+    fn slider(&self, ui: &mut egui::Ui, x: f32, y: f32, w: f32, value: i32, lo: i32, hi: i32, inverted: bool) -> Option<i32> {
+        let rect = self.rect(x - 4.0, y - 12.0, w + 8.0, 24.0);
+        let resp = ui.interact(rect, egui::Id::new(format!("slider{x}{y}")), egui::Sense::click_and_drag());
+        let frac = ((value - lo) as f32 / (hi - lo).max(1) as f32).clamp(0.0, 1.0);
+        let frac = if inverted { 1.0 - frac } else { frac };
+        let kx = x + w * frac;
+        let painter = ui.painter();
+        painter.line_segment([egui::Pos2::new(x, y), egui::Pos2::new(x + w, y)], egui::Stroke::new(2.0, egui::Color32::from_gray(120)));
+        painter.line_segment([egui::Pos2::new(x, y), egui::Pos2::new(kx, y)], egui::Stroke::new(2.0, egui::Color32::RED));
+        painter.circle_stroke(egui::Pos2::new(kx, y), 7.0, egui::Stroke::new(2.0, egui::Color32::RED));
+        if resp.clicked() || resp.dragged() {
+            if let Some(pos) = resp.interact_pos() {
+                let f = ((pos.x - x) / w).clamp(0.0, 1.0);
+                let f = if inverted { 1.0 - f } else { f };
+                let v = lo + (f * (hi - lo) as f32).round() as i32;
+                return Some(v.clamp(lo, hi));
+            }
+        }
+        None
+    }
+
+    fn dropdown(&mut self, ui: &mut egui::Ui, id: &str, x: f32, y: f32, w: f32, current: &str, items: &[String]) -> Option<usize> {
+        let rect = self.rect(x, y, w, 34.0);
+        let resp = ui.put(rect, egui::Button::new(format!("{current}  ▾")));
+        if resp.clicked() {
+            self.open_menu = if self.open_menu.as_deref() == Some(id) { None } else { Some(id.to_string()) };
+        }
+        if self.open_menu.as_deref() == Some(id) {
+            let mut chosen = None;
+            egui::Area::new(egui::Id::new(format!("menu_{id}")))
+                .fixed_pos(egui::Pos2::new(x, y + 36.0))
+                .order(egui::Order::Foreground)
+                .show(ui.ctx(), |ui| {
+                    egui::Frame::popup(ui.style()).show(ui, |ui| {
+                        for (j, item) in items.iter().enumerate() {
+                            if ui.button(item).clicked() {
+                                chosen = Some(j);
+                            }
+                        }
+                    });
+                });
+            if chosen.is_some() {
+                self.open_menu = None;
+            }
+            return chosen;
+        }
+        None
+    }
+
+    fn set_key(&mut self, key: &str, v: i32) {
+        self.p.insert(key.to_string(), v);
+    }
+
+    fn draw_base(&mut self, ui: &mut egui::Ui) {
+        for i in 0..6 {
+            let (x, y) = KEYS[i];
+            let k = format!("K{i}");
+            let v = self.p[&k];
+            let label = if v == 9 {
+                let idx = self.p[&format!("MACRO{i}")];
+                if idx >= 0 && (idx as usize) < self.macros.len() {
+                    macro_name(&self.macros[idx as usize].record)
+                } else {
+                    "Macro".to_string()
+                }
+            } else {
+                key_label(v)
+            };
+            self.label(ui, x - 60.0, y, &label, egui::Color32::WHITE);
+            let rect = self.rect(x - 163.0, y - 17.0, 178.0, 34.0);
+            if ui.put(rect, invisible_btn()).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                self.open_menu = Some(format!("key{i}"));
+            }
+            if self.open_menu.as_deref() == Some(format!("key{i}").as_str()) {
+                let mut chosen: Option<i32> = None;
+                let mut macro_pick: Option<usize> = None;
+                let mut shortcut = false;
+                egui::Area::new(egui::Id::new(format!("keymenu{i}")))
+                    .fixed_pos(egui::Pos2::new(x - 158.0, y + 15.0))
+                    .order(egui::Order::Foreground)
+                    .show(ui.ctx(), |ui| {
+                        egui::Frame::popup(ui.style()).show(ui, |ui| {
+                            for n in 1..=6 {
+                                if ui.button(NAMES[n as usize]).clicked() { chosen = Some(n); }
+                            }
+                            for &(n, name) in EXTENDED {
+                                if ui.button(name).clicked() { chosen = Some(n); }
+                            }
+                            if ui.button("Shortcut…").clicked() { shortcut = true; }
+                            ui.separator();
+                            ui.label("Macro:");
+                            for (idx, m) in self.macros.iter().enumerate() {
+                                if ui.button(format!("{} / {}", m.group, macro_name(&m.record))).clicked() {
+                                    macro_pick = Some(idx);
+                                }
+                            }
+                        });
+                    });
+                if let Some(n) = chosen {
+                    self.set_key(&k, n);
+                    self.open_menu = None;
+                } else if let Some(idx) = macro_pick {
+                    self.p.insert(k.clone(), 9);
+                    self.p.insert(format!("MACRO{i}"), idx as i32);
+                    self.open_menu = None;
+                } else if shortcut {
+                    self.open_menu = None;
+                    self.shortcut_for = Some(i);
+                    self.shortcut_key.clear();
+                    self.shortcode_reset();
+                }
+            }
+        }
+    }
+
+    fn shortcode_reset(&mut self) {
+        self.shortcut_mods = [false; 4];
+    }
+
+    fn draw_advanced(&mut self, ui: &mut egui::Ui) {
+        let rows: [(f32, f32, f32, &str, &str, i32, i32); 3] = [
+            (139.0, 256.0, 291.0, "DPI_SPEED", "Mouse Sensitivity", 1, 11),
+            (139.0, 488.0, 291.0, "WHEEL_SPEED", "Scroll Speed", 1, 11),
+            (574.0, 256.0, 225.0, "FIRE_TIME", "Double Click Speed", 8, 300),
+        ];
+        for (x, y, w, key, label, lo, hi) in rows {
+            self.label(ui, x + 53.0, y - 32.0, label, egui::Color32::WHITE);
+            let cur = self.p[key];
+            if let Some(v) = self.slider(ui, x + w * (lo as f32 / hi as f32), y, w * (1.0 - lo as f32 / hi as f32), cur, lo, hi, false) {
+                self.set_key(key, v);
+            }
+            let suffix = if key == "FIRE_TIME" { format!("{cur} / {hi}ms") } else { format!("{cur} / {hi}") };
+            self.label(ui, x + w + 46.0, y, &suffix, egui::Color32::WHITE);
+        }
+        self.label(ui, 610.0, 337.0, "DPI Control", egui::Color32::WHITE);
+        let colors = ["red", "lime", "blue", "yellow", "magenta", "white"];
+        for i in 0..6 {
+            let x = 587.0 + (i as f32 * 56.4).round();
+            let en_key = format!("DPI_SET_EN{i}");
+            if self.p[&en_key] == 1 {
+                ui.painter().rect_filled(self.rect(x - 5.0, 365.0, 10.0, 10.0), 0.0, egui::Color32::from_rgb(172, 0, 0));
+            }
+            if ui.put(self.rect(x - 12.0, 358.0, 24.0, 23.0), invisible_btn()).clicked() {
+                let v = 1 - self.p[&en_key];
+                self.set_key(&en_key, v);
+            }
+            let val = vx9s_standalone::DPI[self.p[&format!("DPI_SET{i}")] as usize];
+            let col = if self.stage == i { egui::Color32::from_rgb(0, 191, 255) } else { egui::Color32::WHITE };
+            self.label(ui, x, 408.0, &val.to_string(), col);
+            let rgb = egui::Color32::from_rgb(
+                (self.p[&format!("DPI{i}_R")] * 17) as u8,
+                (self.p[&format!("DPI{i}_G")] * 17) as u8,
+                (self.p[&format!("DPI{i}_B")] * 17) as u8);
+            ui.painter().rect_filled(self.rect(x - 13.0, 428.0, 26.0, 5.0), 0.0, rgb);
+            let _ = colors[i];
+            if ui.put(self.rect(x - 25.0, 394.0, 51.0, 43.0), invisible_btn()).clicked() {
+                self.stage = i;
+                self.set_key("DPI_LEVEL", i as i32);
+            }
+            if ui.put(self.rect(x - 16.0, 424.0, 32.0, 14.0), invisible_btn()).clicked() {
+                self.color_for = Some(("DPI".into(), i));
+                self.color_val = rgb;
+            }
+        }
+        let level = self.stage.min(5);
+        let key = format!("DPI_SET{level}");
+        if let Some(v) = self.slider(ui, 593.0, 466.0, 294.0, self.p[&key], 0, 16, false) {
+            self.set_key(&key, v);
+        }
+    }
+
+    fn draw_led(&mut self, ui: &mut egui::Ui) {
+        let mode = self.p["LED_TYPE"];
+        let items: Vec<String> = MODES.iter().map(|s| s.to_string()).collect();
+        if let Some(j) = self.dropdown(ui, "ledmode", 655.0, 218.0, 174.0, MODES[mode as usize], &items) {
+            self.set_key("LED_TYPE", j as i32);
+        }
+        ui.painter().rect_stroke(self.rect(600.0, 267.0, 284.0, 243.0), 0.0, egui::Stroke::new(1.0, egui::Color32::from_gray(90)), egui::StrokeKind::Inside);
+        if [1, 3, 4, 5].contains(&mode) {
+            for i in 0..7 {
+                let x = 640.0 + i as f32 * 34.0;
+                let rgb = egui::Color32::from_rgb(
+                    (self.p[&format!("LED_USER{i}_R")] * 17) as u8,
+                    (self.p[&format!("LED_USER{i}_G")] * 17) as u8,
+                    (self.p[&format!("LED_USER{i}_B")] * 17) as u8);
+                ui.painter().rect_filled(self.rect(x, 282.0, 20.0, 20.0), 0.0, rgb);
+                if ui.put(self.rect(x, 282.0, 20.0, 20.0), invisible_btn()).clicked() {
+                    self.color_for = Some(("LED_USER".into(), i));
+                    self.color_val = rgb;
+                }
+                let en = (self.p["CYC_7COL_EN"] >> i) & 1 == 1;
+                ui.painter().rect_filled(self.rect(x + 2.0, 318.0, 14.0, 14.0), 0.0,
+                    if en { egui::Color32::from_rgb(172, 0, 0) } else { egui::Color32::BLACK });
+                if ui.put(self.rect(x, 314.0, 20.0, 22.0), invisible_btn()).clicked() {
+                    let v = self.p["CYC_7COL_EN"] ^ (1 << i);
+                    self.set_key("CYC_7COL_EN", v);
+                }
+            }
+        }
+        if [2, 3, 4, 5].contains(&mode) {
+            self.label(ui, 612.0, 385.0, "Brightness", egui::Color32::WHITE);
+            if let Some(v) = self.slider(ui, 662.0, 385.0, 169.0, self.p["LED_BRIGHT"], 0, 6, true) {
+                self.set_key("LED_BRIGHT", v);
+            }
+        }
+        if mode != 2 && mode != 13 {
+            self.label(ui, 612.0, 414.0, "Speed", egui::Color32::WHITE);
+            if let Some(v) = self.slider(ui, 662.0, 414.0, 169.0, self.p["LED_CYCTIME"], 0, 5, false) {
+                self.set_key("LED_CYCTIME", v);
+            }
+        }
+        if [3, 4, 5, 7].contains(&mode) {
+            let sym = if self.p["LED_FEATURE_SYMMETRY"] == 1 { "■ Symmetry" } else { "□ Symmetry" };
+            self.label(ui, 616.0, 449.0, sym, egui::Color32::WHITE);
+            if ui.put(self.rect(610.0, 436.0, 120.0, 26.0), invisible_btn()).clicked() {
+                let v = 1 - self.p["LED_FEATURE_SYMMETRY"];
+                self.set_key("LED_FEATURE_SYMMETRY", v);
+            }
+            let dirs = ["Clockwise", "Anti Clockwise", "Two way", "Overwrite"];
+            let positions = [(616.0, 472.0), (756.0, 472.0), (616.0, 495.0), (756.0, 495.0)];
+            for (d, (x, y)) in positions.iter().enumerate() {
+                if mode != 3 && d == 3 { continue; }
+                let mark = if self.p["LED_FEATURE_DIREC"] == d as i32 { "●" } else { "○" };
+                self.label(ui, *x, *y, &format!("{mark} {}", dirs[d]), egui::Color32::WHITE);
+                if ui.put(self.rect(x - 6.0, y - 12.0, 110.0, 24.0), invisible_btn()).clicked() {
+                    self.set_key("LED_FEATURE_DIREC", d as i32);
+                }
+            }
+        }
+        if mode == 12 {
+            self.label(ui, 742.0, 300.0, "Assign an effect to each button", egui::Color32::WHITE);
+        }
+        for (i, (x, y)) in [(265.0, 276.0), (365.0, 228.0), (165.0, 228.0), (395.0, 327.0), (137.0, 348.0), (137.0, 387.0)].iter().enumerate() {
+            self.label(ui, *x, *y, &key_label(self.p[&format!("K{i}")]), egui::Color32::WHITE);
+        }
+    }
+
+    fn draw_macros(&mut self, ui: &mut egui::Ui) {
+        // Three list boxes like the original: macros | events | raw
+        let items: Vec<String> = self.macros.iter().enumerate()
+            .map(|(_, m)| format!("{} / {}", m.group, macro_name(&m.record))).collect();
+        let mut chosen: Option<usize> = None;
+        for (bi, bx) in [39.0f32, 280.0, 522.0].iter().enumerate() {
+            egui::Area::new(egui::Id::new(format!("macbox{bi}")))
+                .fixed_pos(egui::Pos2::new(*bx, 199.0))
+                .show(ui.ctx(), |ui| {
+                    egui::Frame::none().show(ui, |ui| {
+                        ui.set_width(198.0);
+                        ui.set_height(315.0);
+                        egui::ScrollArea::vertical().max_height(315.0).show(ui, |ui| {
+                            if bi == 0 {
+                                for (idx, text) in items.iter().enumerate() {
+                                    if ui.selectable_label(self.macro_sel == idx, text).clicked() {
+                                        chosen = Some(idx);
+                                    }
+                                }
+                            } else if let Some(rec) = self.macros.get(self.macro_sel) {
+                                let events = rec_events(&rec.record);
+                                if bi == 1 {
+                                    for (ei, e) in events.iter().enumerate() {
+                                        ui.horizontal(|ui| {
+                                            ui.label(describe_event(e));
+                                            if ui.small_button("Del").clicked() {
+                                                chosen = Some(usize::MAX - ei);
+                                            }
+                                        });
+                                    }
+                                } else {
+                                    for e in &events {
+                                        ui.label(e.iter().map(|b| format!("{b:02X}")).collect::<Vec<_>>().join(" "));
+                                    }
+                                }
+                            }
+                        });
+                    });
+                });
+        }
+        if let Some(c) = chosen {
+            if c >= usize::MAX - 1000 {
+                let ei = usize::MAX - c;
+                if let Some(rec) = self.macros.get_mut(self.macro_sel) {
+                    let mut evs = rec_events(&rec.record);
+                    if ei < evs.len() { evs.remove(ei); }
+                    rec_set_events(&mut rec.record, &evs);
+                }
+            } else if c < self.macros.len() {
+                self.macro_sel = c;
+            }
+        }
+        // Buttons row
+        for (x, label) in [(136.0, "Record"), (376.0, "Insert Event"), (620.0, "New Macro")] {
+            if ui.put(self.rect(x - 95.0, 515.0, 190.0, 34.0), egui::Button::new(label)).clicked() {
+                match label {
+                    "Record" => { self.recording = !self.recording; }
+                    "Insert Event" => { self.insert_for = Some(self.macro_sel); self.insert_key.clear(); }
+                    _ => { self.new_macro(); }
+                }
+            }
+        }
+        self.label(ui, 858.0, 231.0, "Macro editor", egui::Color32::WHITE);
+        if ui.put(self.rect(750.0, 321.0, 220.0, 25.0), egui::Button::new("Import group")).clicked() {
+            self.import_group();
+        }
+        if ui.put(self.rect(750.0, 351.0, 220.0, 25.0), egui::Button::new("Export group")).clicked() {
+            self.export_group();
+        }
+        self.label(ui, 861.0, 452.0, "Del removes selected event", egui::Color32::GRAY);
+        if self.recording {
+            self.label(ui, 510.0, 590.0, "Recording… press keys, Esc to finish", egui::Color32::YELLOW);
+        }
+    }
+
+    fn new_macro(&mut self) {
+        let mut rec = vec![0u8; 2621];
+        let name = "New";
+        for (i, u) in name.encode_utf16().enumerate() {
+            rec[2 * i..2 * i + 2].copy_from_slice(&u.to_le_bytes());
+        }
+        rec[61] = 1;
+        rec[76] = 10;
+        self.macros.push(MacroRec { group: "Custom".into(), record: rec });
+        self.macro_sel = self.macros.len() - 1;
+    }
+
+    fn import_group(&mut self) {
+        if let Some(path) = rfd::FileDialog::new().add_filter("Macro group", &["dat"]).pick_file() {
+            let saved = path.clone();
+            let stem = saved.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+            let before = self.macros.len();
+            let tmp = std::env::temp_dir().join("vx9s_import.dat");
+            if std::fs::copy(&saved, &tmp).is_ok() {
+                let loaded = load_macros(tmp.parent().unwrap_or(&tmp));
+                let _ = std::fs::remove_file(&tmp);
+                for m in loaded {
+                    if m.record.len() == 2621 {
+                        self.macros.push(MacroRec { group: stem.clone(), record: m.record });
+                    }
+                }
+                if self.macros.len() > before {
+                    self.macro_sel = before;
+                }
+            }
+        }
+    }
+
+    fn export_group(&mut self) {
+        if let Some(rec) = self.macros.get(self.macro_sel) {
+            let group = rec.group.clone();
+            if let Some(path) = rfd::FileDialog::new().set_file_name(format!("{group}.dat")).save_file() {
+                let recs: Vec<MacroRec> = self.macros.iter().filter(|m| m.group == group).cloned().collect();
+                let mut lines = vec!["[Init]".to_string(), "DAT_VER=3".to_string(), "[Macros]".to_string(), format!("macroNum={}", recs.len())];
+                for (i, r) in recs.iter().enumerate() {
+                    lines.push(format!("{i}={}", r.record.iter().map(|b| format!("{b:03}")).collect::<String>()));
+                }
+                let _ = std::fs::write(&path, lines.join("\r\n") + "\r\n");
+            }
+        }
+    }
+
+    fn background_texture(&mut self, ctx: &egui::Context) -> egui::TextureHandle {
+        let name = TAB_FILES[self.tab];
+        let key = format!("{name}_normal");
+        let down_key = format!("{name}_down");
+        // Composite normal + down-state tab/profile rects into a cached texture per (tab,profile).
+        let cache_key = format!("comp_{}_{}", name, self.index);
+        if let Some(t) = self.textures.get(&cache_key) {
+            return t.clone();
+        }
+        let base = self.textures[&key].clone();
+        let down = self.textures[&down_key].clone();
+        // Rebuild composite on CPU from stored images is heavy; instead tint via second image draw in update.
+        let _ = (base, down);
+        self.textures[&key].clone()
+    }
+
+    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        // Poll background worker.
+        if let Some(rx) = &self.rx {
+            match rx.try_recv() {
+                Ok((Pending::Reload, r)) => self.reload_done(r),
+                Ok((Pending::Apply, r)) => self.apply_done(r),
+                Err(_) => {}
+            }
+        }
+        if self.busy {
+            ctx.request_repaint_after(Duration::from_millis(120));
+        }
+        // Recording: capture key events.
+        if self.recording {
+            let mut stop = false;
+            let mut new_events: Vec<[u8; 8]> = Vec::new();
+            ctx.input(|i| {
+                for ev in &i.events {
+                    if let egui::Event::Key { key, pressed, .. } = ev {
+                        if *key == egui::Key::Escape && *pressed {
+                            stop = true;
+                        } else if let Some(vk) = vk_from_key(*key) {
+                            new_events.push([if *pressed { 1 } else { 2 }, vk as u8, 0, 0, 0, 0, 20, 0]);
+                        }
+                    }
+                }
+            });
+            if !new_events.is_empty() {
+                if let Some(rec) = self.macros.get_mut(self.macro_sel) {
+                    let mut evs = rec_events(&rec.record);
+                    evs.extend(new_events);
+                    if evs.len() > 255 { evs.truncate(255); }
+                    rec_set_events(&mut rec.record, &evs);
+                }
+            }
+            if stop { self.recording = false; }
+        }
+        egui::CentralPanel::default()
+            .frame(egui::Frame::none().fill(egui::Color32::BLACK))
+            .show(ctx, |ui| {
+                let name = TAB_FILES[self.tab];
+                let tex = self.textures[&format!("{name}_normal")].clone();
+                ui.painter().image(tex.id(), self.rect(0.0, 0.0, 1024.0, 737.0),
+                    egui::Rect::from_min_max(egui::Pos2::ZERO, egui::Pos2::new(1.0, 1.0)), egui::Color32::WHITE);
+                // Down-state overlays for active tab + profile (draw down image clipped to rects).
+                let down = self.textures[&format!("{name}_down")].clone();
+                let tab_x = TAB_X[self.tab];
+                ui.painter().image(down.id(), self.rect(tab_x - 66.0, 66.0, 140.0, 48.0),
+                    egui::Rect::from_min_max(
+                        egui::Pos2::new((tab_x - 66.0) / 1024.0, 66.0 / 737.0),
+                        egui::Pos2::new((tab_x + 74.0) / 1024.0, 114.0 / 737.0)), egui::Color32::WHITE);
+                let px = PROFILES_X[self.index];
+                ui.painter().image(down.id(), self.rect(px - 33.0, 620.0, 66.0, 70.0),
+                    egui::Rect::from_min_max(
+                        egui::Pos2::new((PROFILES_X[0] - 33.0) / 1024.0, 620.0 / 737.0),
+                        egui::Pos2::new((PROFILES_X[0] + 33.0) / 1024.0, 690.0 / 737.0)), egui::Color32::WHITE);
+                // Drag region (top strip, excluding caption buttons).
+                let drag = ui.interact(self.rect(0.0, 0.0, 930.0, 60.0), egui::Id::new("drag"), egui::Sense::drag());
+                if drag.drag_started() {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
+                }
+                // Caption buttons: minimize / close (drawn glyphs over image).
+                self.label(ui, 955.0, 22.0, "—", egui::Color32::GRAY);
+                self.label(ui, 995.0, 22.0, "✕", egui::Color32::GRAY);
+                if ui.put(self.rect(938.0, 5.0, 35.0, 35.0), invisible_btn()).clicked() {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+                }
+                if ui.put(self.rect(977.0, 5.0, 38.0, 35.0), invisible_btn()).clicked() && !self.busy {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+                for (i, x) in TAB_X.iter().enumerate() {
+                    self.label(ui, *x, 89.0, TABS[i], egui::Color32::WHITE);
+                    if ui.put(self.rect(x - 66.0, 66.0, 135.0, 46.0), invisible_btn()).clicked() && !self.busy {
+                        self.tab = i;
+                    }
+                }
+                for (i, x) in PROFILES_X.iter().enumerate() {
+                    if ui.put(self.rect(x - 32.0, 621.0, 65.0, 67.0), invisible_btn()).clicked() && !self.busy {
+                        if i != self.index {
+                            self.index = i;
+                            self.p = self.store.profiles[i].clone();
+                            self.stage = self.p["DPI_LEVEL"] as usize;
+                            self.notice = format!("Local profile {} · Apply to write to mouse", i + 1);
+                        }
+                    }
+                }
+                for (x, label) in [(465.0, "Import"), (516.0, "Export"), (564.0, "Reset"), (770.0, "Apply"), (920.0, "Cancel")] {
+                    let (w, y, h) = if x < 650.0 { (47.0, 646.0, 67.0) } else { (134.0, 646.0, 41.0) };
+                    let ty = if x < 650.0 { 704.0 } else { 668.0 };
+                    self.label(ui, x, ty, label, egui::Color32::WHITE);
+                    if ui.put(self.rect(x - w / 2.0, y, w, h), invisible_btn()).clicked() && !self.busy {
+                        match label {
+                            "Import" => self.import_profile(),
+                            "Export" => self.export_profile(),
+                            "Reset" => self.reset_profile(),
+                            "Apply" => self.start_apply(),
+                            _ => self.start_reload(),
+                        }
+                    }
+                }
+                let usb_text = if self.raw.is_some() { "USB connected" } else { "Reconnect" };
+                let usb_col = if self.raw.is_some() { egui::Color32::from_rgb(101, 235, 204) } else { egui::Color32::from_rgb(255, 186, 186) };
+                self.label(ui, 920.0, 166.0, usb_text, usb_col);
+                if ui.put(self.rect(845.0, 148.0, 145.0, 36.0), invisible_btn()).clicked() && !self.busy {
+                    self.start_reload();
+                }
+                self.label(ui, 938.0, 166.0, "English", egui::Color32::WHITE);
+                match self.tab {
+                    0 => self.draw_base(ui),
+                    1 => self.draw_macros(ui),
+                    2 => self.draw_advanced(ui),
+                    _ => self.draw_led(ui),
+                }
+                if !self.notice.is_empty() {
+                    self.label(ui, 510.0, 590.0, &self.notice, egui::Color32::from_rgb(255, 186, 186));
+                    if ui.put(self.rect(290.0, 575.0, 445.0, 32.0), invisible_btn()).clicked() && !self.busy {
+                        self.start_reload();
+                    }
+                }
+                if self.busy {
+                    self.label(ui, 510.0, 610.0, "Working…", egui::Color32::YELLOW);
+                }
+            });
+        self.draw_dialogs(ctx);
+    }
+
+    fn import_profile(&mut self) {
+        if let Some(path) = rfd::FileDialog::new().add_filter("VX9S JSON", &["json"]).pick_file() {
+            if let Ok(text) = std::fs::read_to_string(&path) {
+                if let Ok(mut p) = serde_json::from_str::<Profile>(&text) {
+                    let mut merged = defaults();
+                    merged.extend(p.drain());
+                    if validate(&merged).is_ok() {
+                        self.p = merged;
+                        self.stage = self.p["DPI_LEVEL"] as usize;
+                    } else {
+                        self.notice = "Invalid VX9S JSON profile".into();
+                    }
+                }
+            }
+        }
+    }
+
+    fn export_profile(&self) {
+        if let Some(path) = rfd::FileDialog::new().set_file_name("vx9s-profile.json").save_file() {
+            let _ = std::fs::write(&path, serde_json::to_string_pretty(&self.p).unwrap_or_default());
+        }
+    }
+
+    fn draw_dialogs(&mut self, ctx: &egui::Context) {
+        if let Some((prefix, idx)) = self.color_for.clone() {
+            let mut close = false;
+            let mut apply = false;
+            egui::Window::new("Colour").collapsible(false).resizable(false).show(ctx, |ui| {
+                egui::color_picker::color_picker_color32(ui, &mut self.color_val, egui::color_picker::Alpha::Opaque);
+                ui.horizontal(|ui| {
+                    if ui.button("Apply").clicked() { apply = true; }
+                    if ui.button("Cancel").clicked() { close = true; }
+                });
+            });
+            if apply {
+                let c = self.color_val;
+                self.p.insert(format!("{prefix}{idx}_R"), (c.r() as i32 + 8) / 17);
+                self.p.insert(format!("{prefix}{idx}_G"), (c.g() as i32 + 8) / 17);
+                self.p.insert(format!("{prefix}{idx}_B"), (c.b() as i32 + 8) / 17);
+                self.color_for = None;
+            }
+            if close { self.color_for = None; }
+        }
+        if let Some(i) = self.shortcut_for {
+            let mut close = false;
+            let mut apply = false;
+            egui::Window::new("Shortcut").collapsible(false).resizable(false).show(ctx, |ui| {
+                for (b, name) in ["Ctrl", "Shift", "Alt", "Win"].iter().enumerate() {
+                    ui.checkbox(&mut self.shortcut_mods[b], *name);
+                }
+                ui.horizontal(|ui| {
+                    ui.label("Key (one letter/digit):");
+                    ui.text_edit_singleline(&mut self.shortcut_key);
+                });
+                ui.horizontal(|ui| {
+                    if ui.button("OK").clicked() { apply = true; }
+                    if ui.button("Cancel").clicked() { close = true; }
+                });
+            });
+            if apply {
+                let text = self.shortcut_key.trim().to_uppercase();
+                let mut chars = text.chars();
+                if let (Some(ch), None) = (chars.next(), chars.next()) {
+                    let vk = ch as i32;
+                    if vx9s_standalone::packet(0, 0, 0, 0, 0)[0] == 7 && vk_to_hid_pub(vk) {
+                        let mask: i32 = self.shortcut_mods.iter().enumerate().filter(|(_, v)| **v).map(|(b, _)| 1 << b).sum();
+                        self.p.insert(format!("K{i}"), 4096 | (mask << 8) | vk);
+                    } else {
+                        self.notice = "Enter one letter or digit".into();
+                    }
+                }
+                self.shortcut_for = None;
+            }
+            if close {
+                self.shortcut_for = None;
+            }
+        }
+        if let Some(sel) = self.insert_for {
+            let mut close = false;
+            let mut apply = false;
+            egui::Window::new("Insert Event").collapsible(false).resizable(false).show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label("Key (VK code, 240=Left,241=Right,242=Middle):");
+                    ui.text_edit_singleline(&mut self.insert_key);
+                });
+                ui.horizontal(|ui| {
+                    ui.label("Delay ms:");
+                    ui.text_edit_singleline(&mut self.insert_delay);
+                });
+                ui.horizontal(|ui| {
+                    if ui.button("Insert").clicked() { apply = true; }
+                    if ui.button("Cancel").clicked() { close = true; }
+                });
+            });
+            if apply {
+                if let (Ok(code), Ok(delay)) = (self.insert_key.trim().parse::<i32>(), self.insert_delay.trim().parse::<u16>()) {
+                    if let Some(rec) = self.macros.get_mut(sel) {
+                        let mut evs = rec_events(&rec.record);
+                        let mut e = [0u8; 8];
+                        e[0] = 1; e[1] = code as u8; e[6..8].copy_from_slice(&delay.to_le_bytes());
+                        let mut e2 = e; e2[0] = 2;
+                        evs.push(e); evs.push(e2);
+                        if evs.len() > 255 { evs.truncate(255); }
+                        rec_set_events(&mut rec.record, &evs);
+                    }
+                }
+                self.insert_for = None;
+            }
+            if close {
+                self.insert_for = None;
+            }
+        }
+    }
+}
+
+fn vk_to_hid_pub(vk: i32) -> bool {
+    vx9s_standalone::DPI.len() == 17 && (vk_to_hid(vk).is_some())
+}
+fn vk_to_hid(vk: i32) -> Option<u8> {
+    Some(match vk {
+        0x41..=0x5A => (vk - 0x41 + 4) as u8,
+        0x30..=0x39 => (vk - 0x30 + 30) as u8,
+        _ => return None,
+    })
+}
+
+fn invisible_btn() -> egui::Button<'static> {
+    egui::Button::new("").fill(egui::Color32::TRANSPARENT).stroke(egui::Stroke::NONE)
+}
+
+fn main() -> eframe::Result {
+    unsafe {
+        let app_id: Vec<u16> = "VX9S.Standalone.Mouse\0".encode_utf16().collect();
+        windows_sys::Win32::UI::Shell::SetCurrentProcessExplicitAppUserModelID(app_id.as_ptr());
+    }
+    let icon = {
+        let img = image::load_from_memory(include_bytes!("../assets/vx9s.png"))
+            .map_err(|e| Box::<dyn std::error::Error>::from(e.to_string()))?.to_rgba8();
+        let (w, h) = img.dimensions();
+        egui::IconData { rgba: img.into_raw(), width: w, height: h }
+    };
+    let options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_inner_size([1024.0, 737.0])
+            .with_resizable(false)
+            .with_decorations(false)
+            .with_icon(icon),
+        ..Default::default()
+    };
+    eframe::run_native(
+        "VX9S Standalone",
+        options,
+        Box::new(|cc| Ok(Box::new(App::new(cc)))),
+    )
+}
