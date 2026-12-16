@@ -2,6 +2,8 @@
 
 ## Project rules
 
+- Always use [Conventional Commits](https://www.conventionalcommits.org/en/v1.0.0/) for every Git commit, including merges and reverts. Write `type(scope): short imperative description`, with an optional scope and `!` for breaking changes. Examples: `feat(lighting): add preview controls`, `fix(usb): retry initial snapshot`, `docs: update platform support`. Preserve this format when squashing.
+
 - Keep the repository private until the owner explicitly approves a visibility change. Do not create a release, draft release or release tag without separate approval.
 - **Use GitHub Actions for all Rust compilation and tests.** Never run local `cargo build`, `cargo test`, `cargo run`, `cargo check` or other commands that compile Rust. Use `.github/workflows/build.yml` and verify the run belongs to the intended commit.
 - Windows x64 is the working desktop target. Linux is future work in [TODO.md](TODO.md). The Ubuntu library job does not build a Linux app. macOS is out of scope.
