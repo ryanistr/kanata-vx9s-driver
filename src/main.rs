@@ -327,6 +327,7 @@ struct App {
     macro_sel: usize,
     group_dialog: Option<(Edit, usize, String)>,
     recording: bool,
+    recording_saved: bool,
     shortcut_for: Option<usize>,
     shortcut_key: String,
     shortcut_mods: [bool; 4],
@@ -378,7 +379,7 @@ impl App {
             stage: 0, raw: None,
             notice: String::new(), busy: false, rx: None,
             art, boot: Some(std::time::Instant::now()), open_menu: None, macros, macro_sel: 0, group_dialog: None,
-            recording: false, shortcut_for: None, shortcut_key: String::new(),
+            recording: false, recording_saved: false, shortcut_for: None, shortcut_key: String::new(),
             event_row: None, event_action: 0, event_position: 0,
             motion: (0,0), dpi_code: 1, led_params: LedProgram::parse(LED_PRESETS[0]).unwrap(),
             shortcut_mods: [false; 4], insert_for: None, insert_key: String::new(), insert_delay: "50".into(),
@@ -682,7 +683,15 @@ impl App {
                     if evs.len() > 255 { evs.truncate(255); }
                     rec_set_events(&mut rec.record, &evs);
                 }
-                self.save_macros();
+                let result = if self.recording_saved {
+                    self.library().continue_recording(&data_dir())
+                } else {
+                    self.persist()
+                };
+                match result {
+                    Ok(()) => self.recording_saved = true,
+                    Err(e) => self.notice = format!("Macro save failed: {e}"),
+                }
             }
             if stop { self.recording = false; }
         }

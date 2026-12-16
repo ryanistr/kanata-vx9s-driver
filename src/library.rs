@@ -137,6 +137,15 @@ impl Library {
     }
 
     pub fn save(&self, dir: &Path) -> Result<()> {
+        self.save_inner(dir, true)
+    }
+
+    /// Keep the checkpoint from the first keystroke for the entire recording.
+    pub fn continue_recording(&self, dir: &Path) -> Result<()> {
+        self.save_inner(dir, false)
+    }
+
+    fn save_inner(&self, dir: &Path, rotate: bool) -> Result<()> {
         fs::create_dir_all(dir)?;
         let path = dir.join("profiles.json");
         let previous = dir.join("previous.json");
@@ -144,11 +153,12 @@ impl Library {
         // Never rotate an unreadable save over a usable recovery copy.
         match fs::read(&path) {
             Ok(old) if old == bytes => return Ok(()),
-            Ok(old) => {
+            Ok(old) if rotate => {
                 if let Ok(valid) = Self::read_backup(&old) {
                     valid.write_backup(&previous)?;
                 }
             }
+            Ok(_) => {}
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                 if !previous.exists() && self.check_backup().is_ok() {
                     self.write_backup(&previous)?;
@@ -267,6 +277,8 @@ mod tests {
         lib.save(&dir).unwrap();
         lib.macros[0].record[61] = 5;
         lib.save(&dir).unwrap();
+        lib.macros[0].record[61] = 8;
+        lib.continue_recording(&dir).unwrap();
         lib.save(&dir).unwrap();
         fs::write(dir.join("profiles.json"), b"{").unwrap();
         lib.save(&dir).unwrap();

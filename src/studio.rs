@@ -65,7 +65,14 @@ impl App {
             self.open_event(false);
         }
         if button(ui,rect(852.,182.,124.,36.),if self.recording {"Stop"} else {"Record"},true) {
+            if !self.recording && !crate::data_dir().join("profiles.json").exists() {
+                if let Err(e)=self.persist() {
+                    self.notice=format!("Could not save before recording: {e}");
+                    return;
+                }
+            }
             self.recording=!self.recording;
+            self.recording_saved=false;
         }
         if events.is_empty() {
             text(ui,368.,324.,if self.recording {"Listening for keys…"} else {"Start your sequence"},23.,INK);
