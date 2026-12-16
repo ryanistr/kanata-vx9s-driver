@@ -102,6 +102,39 @@ fn panel(ui: &Ui, r: Rect, title: &str) {
     text(ui, r.left()+24., r.top()+27., title, 18., INK);
 }
 
+pub(super) fn dialog_frame(ctx: &Context) -> egui::Frame {
+    egui::Frame::popup(&ctx.style()).fill(PANEL)
+        .corner_radius(egui::CornerRadius::same(20)).inner_margin(egui::Margin::same(24))
+}
+
+pub(super) fn dialog_heading(ui: &mut Ui, title: &str) {
+    ui.label(egui::RichText::new(title).size(23.).color(INK));
+    ui.add_space(8.);
+}
+
+// Equal, full-width rows make related choices read as one group.
+pub(super) fn dialog_option(ui: &mut Ui, label: &str, enabled: bool) -> bool {
+    ui.add_enabled(enabled, egui::Button::new(label)
+        .min_size(vec2(ui.available_width(),42.))).clicked()
+}
+
+// Primary action at the trailing edge; destructive confirmation stays neutral.
+pub(super) fn dialog_actions(ui: &mut Ui, label: &str, enabled: bool, prominent: bool) -> (bool,bool) {
+    ui.add_space(16.);
+    ui.allocate_ui_with_layout(vec2(ui.available_width(),38.),egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        let mut apply=false;
+        if !label.is_empty() {
+            let mut action=egui::Button::new(egui::RichText::new(label)
+                .color(if prominent {Color::WHITE} else {INK})).min_size(vec2(112.,38.));
+            if prominent { action=action.fill(SKY); }
+            apply=ui.add_enabled(enabled,action).clicked();
+        }
+        let cancel=ui.add(egui::Button::new(if label.is_empty() {"Done"} else {"Cancel"})
+            .frame(false).min_size(vec2(96.,38.))).clicked();
+        (apply,cancel)
+    }).inner
+}
+
 fn hit(ui: &Ui, r: Rect) -> egui::Response {
     ui.interact(r, ui.id().with((r.left() as i32, r.top() as i32)), Sense::click())
         .on_hover_cursor(egui::CursorIcon::PointingHand)

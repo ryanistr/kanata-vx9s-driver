@@ -717,15 +717,16 @@ impl App {
 
     fn backup_dialog(&mut self, ctx: &egui::Context, dialog: Backups) -> Result<()> {
         let mut keep = true;
-        let modal = egui::Modal::new(egui::Id::new("backups")).show(ctx, |ui| -> Result<()> {
-            ui.set_width(390.);
+        let modal = egui::Modal::new(egui::Id::new("backups")).frame(horizon::dialog_frame(ctx)).show(ctx, |ui| -> Result<()> {
+            ui.set_width(410.);
             ui.spacing_mut().item_spacing.y = 10.;
             match &dialog {
                 Backups::Menu => {
-                    ui.heading("Backups");
+                    horizon::dialog_heading(ui,"Backups");
                     ui.label("Kanata keeps your previous save automatically.");
                     ui.label("A backup includes all four profiles, button assignments and macros.");
-                    if ui.button("Save a copy…").clicked() {
+                    ui.add_space(6.);
+                    if horizon::dialog_option(ui,"Save a copy…",true) {
                         if let Some(path) = rfd::FileDialog::new().add_filter("Kanata backup", &["json"])
                             .set_file_name("kanata-backup.json").save_file() {
                             let mut copy = self.library();
@@ -737,22 +738,26 @@ impl App {
                         }
                     }
                     let previous = data_dir().join("previous.json");
-                    if ui.add_enabled(previous.is_file(), egui::Button::new("Restore previous save")).clicked() {
+                    if horizon::dialog_option(ui,"Restore previous save",previous.is_file()) {
                         self.load_backup(previous)?;
                         keep = false;
                     }
-                    if ui.button("Open backup or profile…").clicked() {
+                    if horizon::dialog_option(ui,"Open backup or profile…",true) {
                         if let Some(path) = rfd::FileDialog::new().add_filter("Kanata JSON", &["json"]).pick_file() {
                             self.load_backup(path)?;
                             keep = false;
                         }
                     }
+                    if horizon::dialog_actions(ui,"",true,false).1 { keep=false; }
                 }
                 Backups::Confirm(copy) => {
-                    ui.heading("Restore backup?");
-                    ui.label(format!("Replace your four local profiles and macro library with this backup ({} macros)? Unsaved edits will be discarded.", copy.macros.len()));
+                    horizon::dialog_heading(ui,"Restore backup?");
+                    let macros=if copy.macros.len()==1 {"1 macro".to_owned()} else {format!("{} macros",copy.macros.len())};
+                    ui.label(format!("Replace your four local profiles and {macros} with this backup? Unsaved edits will be discarded."));
                     ui.label("The mouse changes only when you click Apply.");
-                    if ui.button("Restore").clicked() {
+                    let (restore,cancel)=horizon::dialog_actions(ui,"Restore",true,false);
+                    if cancel { keep=false; }
+                    if restore {
                         copy.save(&data_dir())?;
                         self.store = copy.store.clone();
                         self.macros = copy.macros.clone();
@@ -766,7 +771,6 @@ impl App {
                     }
                 }
             }
-            if ui.button("Cancel").clicked() { keep = false; }
             Ok(())
         });
         let dismissed = modal.should_close();
@@ -787,23 +791,25 @@ impl App {
         if let Some((op, sel, mut name)) = self.group_dialog.take() {
             let mut cancel = false;
             let mut confirm = false;
-            egui::Modal::new(egui::Id::new("group_dialog")).show(ctx, |ui| {
-                ui.heading(match op {
+            let modal=egui::Modal::new(egui::Id::new("group_dialog")).frame(horizon::dialog_frame(ctx)).show(ctx, |ui| {
+                ui.set_width(410.);
+                ui.spacing_mut().item_spacing.y=10.;
+                horizon::dialog_heading(ui,match op {
                     Edit::Create => "New group", Edit::Rename => "Rename group",
                     Edit::RenameMacro => "Rename macro",
                     Edit::Delete => "Delete group", _ => "Reset all groups",
                 });
                 if matches!(op, Edit::Create | Edit::Rename | Edit::RenameMacro) {
-                    ui.text_edit_singleline(&mut name);
+                    ui.add(egui::TextEdit::singleline(&mut name).desired_width(ui.available_width()));
                 } else {
                     if op == Edit::Delete { ui.label(format!("Group: {name}")); }
                     ui.label("Unassigned macros will be deleted. Assigned macros move to Recovered.");
                 }
-                ui.horizontal(|ui| {
-                    confirm = ui.button("Confirm").clicked();
-                    cancel = ui.button("Cancel").clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape));
-                });
+                let safe=matches!(op,Edit::Create|Edit::Rename|Edit::RenameMacro);
+                let label=match op {Edit::Create=>"Create",Edit::Rename|Edit::RenameMacro=>"Save",Edit::Delete=>"Delete",_=>"Reset"};
+                (confirm,cancel)=horizon::dialog_actions(ui,label,!safe || !name.trim().is_empty(),safe);
             });
+            cancel|=modal.should_close();
             if confirm {
                 if let Err(e) = self.change_library(|lib, p| lib.edit(p, sel, op, &name)) {
                     self.notice = e.to_string();
@@ -815,14 +821,12 @@ impl App {
         if let Some((prefix, idx)) = self.color_for.clone() {
             let mut close = false;
             let mut apply = false;
-            egui::Modal::new(egui::Id::new("colour")).show(ctx, |ui| {
-                ui.heading("Color");
+            let modal=egui::Modal::new(egui::Id::new("colour")).frame(horizon::dialog_frame(ctx)).show(ctx, |ui| {
+                horizon::dialog_heading(ui,"Color");
                 egui::color_picker::color_picker_color32(ui, &mut self.color_val, egui::color_picker::Alpha::Opaque);
-                ui.horizontal(|ui| {
-                    if ui.button("Apply").clicked() { apply = true; }
-                    if ui.button("Cancel").clicked() { close = true; }
-                });
+                (apply,close)=horizon::dialog_actions(ui,"Use color",true,true);
             });
+            close|=modal.should_close();
             if apply {
                 let c = self.color_val;
                 self.p.insert(format!("{prefix}{idx}_R"), device_channel(c.r()));
@@ -835,24 +839,27 @@ impl App {
         if let Some(i) = self.shortcut_for {
             let mut close = false;
             let mut apply = false;
-            egui::Modal::new(egui::Id::new("shortcut")).show(ctx, |ui| {
-                ui.heading("Shortcut");
+            let modal=egui::Modal::new(egui::Id::new("shortcut")).frame(horizon::dialog_frame(ctx)).show(ctx, |ui| {
+                ui.set_width(430.);
+                ui.spacing_mut().item_spacing.y=10.;
+                horizon::dialog_heading(ui,"Shortcut");
+                ui.horizontal(|ui| {
                 for (b, name) in ["Ctrl", "Shift", "Alt", "Win"].iter().enumerate() {
                     ui.checkbox(&mut self.shortcut_mods[b], *name);
                 }
+                });
+                let key_width=ui.available_width();
                 ui.horizontal(|ui| {
                     ui.label("Key:");
-                    ui.text_edit_singleline(&mut self.shortcut_key);
+                    ui.add(egui::TextEdit::singleline(&mut self.shortcut_key).desired_width((key_width-43.).max(120.)));
                 });
                 ui.label("A–Z, 0–9, F1–F12, Enter, Esc, Backspace, Tab, Space");
                 ui.label("Up, Down, Left, Right · Up to two modifiers");
                 let valid = shortcut_vk(&self.shortcut_key).is_some()
                     && self.shortcut_mods.iter().filter(|m| **m).count() <= 2;
-                ui.horizontal(|ui| {
-                    if ui.add_enabled(valid, egui::Button::new("OK")).clicked() { apply = true; }
-                    if ui.button("Cancel").clicked() { close = true; }
-                });
+                (apply,close)=horizon::dialog_actions(ui,"Assign",valid,true);
             });
+            close|=modal.should_close();
             if apply {
                 if let Some(vk) = shortcut_vk(&self.shortcut_key) {
                     let mask: i32 = self.shortcut_mods.iter().enumerate().filter(|(_, v)| **v).map(|(b, _)| 1 << b).sum();
@@ -869,11 +876,10 @@ impl App {
             let mut apply = false;
             let editing = self.event_position == 3;
             let title = if editing { "Change Parameters" } else { "Insert Event" };
-            egui::Modal::new(egui::Id::new("event_editor")).show(ctx, |ui| {
+            let modal=egui::Modal::new(egui::Id::new("event_editor")).frame(horizon::dialog_frame(ctx)).show(ctx, |ui| {
                 ui.set_width(470.);
                 ui.spacing_mut().item_spacing.y = 7.;
-                ui.heading(title);
-                ui.separator();
+                horizon::dialog_heading(ui,title);
                 if !editing && self.event_row.is_some() {
                     ui.horizontal(|ui| {
                         ui.radio_value(&mut self.event_position, 2, "Insert previous");
@@ -963,7 +969,7 @@ impl App {
                 });
                 ui.horizontal(|ui| {
                     ui.label("Key or VK code");
-                    ui.add(egui::TextEdit::singleline(&mut self.insert_key).hint_text("A, Space, F1 or 65"));
+                    ui.add(egui::TextEdit::singleline(&mut self.insert_key).desired_width(230.).hint_text("A, Space, F1 or 65"));
                 });
                 ui.horizontal(|ui| {
                     for (name, code) in [("Left click","240"), ("Right click","241"), ("Middle click","242")] {
@@ -974,18 +980,17 @@ impl App {
                 });
                     }
                 }
+                let delay_width=ui.available_width();
                 ui.horizontal(|ui| {
                     ui.label("Delay ms:");
-                    ui.text_edit_singleline(&mut self.insert_delay);
+                    ui.add(egui::TextEdit::singleline(&mut self.insert_delay).desired_width((delay_width-78.).max(120.)));
                 });
-                ui.horizontal(|ui| {
-                    let valid = (self.event_action > 2 || event_key(&self.insert_key).is_some())
+                let valid = (self.event_action > 2 || event_key(&self.insert_key).is_some())
                         && self.insert_delay.trim().parse::<u16>().is_ok_and(|ms|
                             self.event_action != DELAY_EDITOR || (1..=10000).contains(&ms));
-                    if ui.add_enabled(valid, egui::Button::new(if editing { "Save" } else { "Insert" })).clicked() { apply = true; }
-                    if ui.button("Cancel").clicked() { close = true; }
-                });
+                (apply,close)=horizon::dialog_actions(ui,if editing {"Save"} else {"Insert"},valid,true);
             });
+            close|=modal.should_close();
             if apply {
                 let key = if self.event_action > 2 { Some(0) } else { event_key(&self.insert_key) };
                 if let (Some(code), Ok(delay)) = (key, self.insert_delay.trim().parse::<u16>()) {
