@@ -969,7 +969,7 @@ impl App {
                 });
                 ui.horizontal(|ui| {
                     ui.label("Key or VK code");
-                    ui.add(egui::TextEdit::singleline(&mut self.insert_key).desired_width(230.).hint_text("A, Space, F1 or 65"));
+                    ui.add(egui::TextEdit::singleline(&mut self.insert_key).desired_width(ui.available_width()).hint_text("A, Space, F1 or 65"));
                 });
                 ui.horizontal(|ui| {
                     for (name, code) in [("Left click","240"), ("Right click","241"), ("Middle click","242")] {
