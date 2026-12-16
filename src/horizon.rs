@@ -195,11 +195,11 @@ impl App {
             }
             let message = if self.recording {"Recording keys · Esc to finish"} else if self.notice.is_empty() {
                 match self.tab {
-                    0 => "Select a button action or scroll the list for shortcuts and macros.",
+                    0 => "Choose an action, then press Apply to save your assignments.",
                     1 => "Macro edits save locally. Assign a macro in Buttons, then apply it to the mouse.",
                     2 => "Apply saves the selected DPI stage and pointer settings.",
-                    3 if self.p["LED_TYPE"]==12 => "Click a button on the mouse preview to try its effect. Apply saves it to the mouse.",
-                    _ => "Lighting is simulated here. Only Apply changes the mouse.",
+                    3 if self.p["LED_TYPE"]==12 => "Each click simulates one response. Use the switches to enable buttons, then Apply to save.",
+                    _ => "Preview only. The mouse may differ in color, movement and timing. Apply saves your settings.",
                 }
             } else {&self.notice};
             let status = rect(28.,616.,965.,32.);
@@ -280,7 +280,8 @@ impl App {
                     });
                 });
             });
-        if chosen.is_some() || (!resp.clicked() && popup.response.clicked_elsewhere()) || ui.input(|i|i.key_pressed(egui::Key::Escape)) {
+        let preview_click=self.tab==0 && self.art.preview.hovered().is_some();
+        if chosen.is_some() || (!preview_click && !resp.clicked() && popup.response.clicked_elsewhere()) || ui.input(|i|i.key_pressed(egui::Key::Escape)) {
             self.open_menu=None;
         }
         chosen
@@ -302,7 +303,7 @@ impl App {
             let y = if lighting {268.+i as f32*59.} else {249.+i as f32*63.};
             let highlight = match &self.open_menu {
                 Some(id) => id == &format!("K{i}") || id == &format!("LED_REACT_TYPE{i}"),
-                None => ui.rect_contains_pointer(rect(414.,y-23.,566.,46.)),
+                None => self.art.preview.hovered()==Some(i) || ui.rect_contains_pointer(rect(414.,y-23.,566.,46.)),
             };
             let glow=ui.ctx().animate_bool(ui.id().with(("button-glow",i)),highlight);
             if glow>0. {

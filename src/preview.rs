@@ -1,7 +1,7 @@
 //! An illustrative renderer for the draft profile. No USB or profile writes.
 use super::{button, hit, rect, text, App, Color, Ui, BUTTONS, INK, SKY, UV};
 use crate::{display_channel, Profile};
-use egui::{pos2, vec2, Rect};
+use egui::{pos2, Rect};
 use std::f32::consts::{PI, TAU};
 
 pub(super) struct Playback {
@@ -9,17 +9,47 @@ pub(super) struct Playback {
     phase: f32,
     paused: bool,
     source: usize,
+    reacting: bool,
+    hovered: Option<usize>,
 }
 
 impl Playback {
     pub(super) fn new(motion: bool) -> Self {
-        Self { mode: -1, phase: 0., paused: !motion, source: 0 }
+        Self { mode: -1, phase: 0., paused: !motion, source: 0, reacting: false, hovered: None }
     }
 
     pub(super) fn trigger(&mut self, source: usize) {
         self.source = source;
+        self.reacting = true;
         self.phase = if self.paused { 0.35 } else { 0. };
     }
+
+    pub(super) fn hovered(&self) -> Option<usize> { self.hovered }
+}
+
+// Label and physical button share a target. Leader lines stop on the shell;
+// the label locations stay fixed while the light pattern changes underneath.
+fn guide(ui:&Ui, i:usize, active:bool) {
+    let area=button_area(i);
+    let target=area.center();
+    let left=matches!(i,0|4|5);
+    let label=["Left","Right","Wheel","DPI","Forward","Back"][i];
+    let y=label_area(i).center().y;
+    let start=pos2(if left {99.} else {303.},y);
+    let elbow=pos2(if left {111.} else {289.},y);
+    let color=if active {SKY} else {INK};
+    let align=if left {egui::Align2::RIGHT_CENTER} else {egui::Align2::LEFT_CENTER};
+    ui.painter().text(pos2(if left {93.} else {309.},y),align,label,egui::FontId::proportional(14.),color);
+    let points=vec![start,elbow,target];
+    ui.painter().add(egui::Shape::line(points.clone(),egui::Stroke::new(2.5,Color::from_white_alpha(165))));
+    ui.painter().add(egui::Shape::line(points,egui::Stroke::new(1.,color)));
+    ui.painter().circle_filled(target,if active {5.} else {3.5},Color::WHITE);
+    ui.painter().circle_filled(target,if active {3.5} else {2.},SKY);
+}
+
+fn label_area(i:usize) -> Rect {
+    let y=[276.,276.,311.,349.,348.,392.][i];
+    rect(if matches!(i,0|4|5) {26.} else {296.},y-15.,76.,30.)
 }
 
 // Coordinates on the straight-on product view, shared by hit testing and hover.
@@ -61,11 +91,14 @@ struct Pattern {
 impl Pattern {
     fn sample(&self, position: f32) -> Color {
         let t=self.phase;
-        let pos=if self.mirrored || self.direction==2 {
+        // The sampled arc runs left -> bottom -> right. Clockwise motion
+        // therefore moves toward decreasing positions, not increasing ones.
+        let pos=if self.mirrored {
             (2.*position-1.).abs()
         } else { position };
-        let x=if self.direction==1 {1.-pos} else {pos};
-        let wave=(t-x).rem_euclid(1.);
+        let x=if self.direction==0 {1.-pos} else {pos};
+        let reverse=self.direction==2 && t.rem_euclid(2.)>=1.;
+        let wave=(t-if reverse {1.-x} else {x}).rem_euclid(1.);
         let pulse=0.12+0.88*(PI*t).sin().powi(2);
         let palette=|i:usize| self.palette[i%self.palette.len()];
         let current=palette(t.floor() as usize);
@@ -81,17 +114,15 @@ impl Pattern {
             }
             4 => (current,0.06+0.94*(PI*wave).sin().powi(8)),
             5 => (current,(-7.*wave).exp()),
-            6 => (spectrum(t*0.5),1.),
+            // The saved breathing sample has 24[4]=e0 and 48[3]=3f:
+            // zero-based mode 6, not 7 as the original note called it.
+            6 => (spectrum(t*0.24),0.28+0.72*pulse),
             7 => (spectrum(x-t*0.5),1.),
             // Soften the flash and keep it confined to the LEDs.
             8 => (spectrum(t.floor()*0.19),0.16+0.84*(PI*t).sin().powi(4)),
             9 => (if !(0.1..=0.9).contains(&position) {Color::YELLOW}
                   else {Color::from_rgb(36,88,255)},1.),
-            10 => {
-                let distance=(position-0.5).abs()*2.;
-                let radius=if self.direction==1 {1.-distance} else {distance};
-                (spectrum(t*0.22),0.08+0.92*(PI*(t-radius)).cos().powi(6))
-            }
+            10 => (spectrum(t*0.22),0.08+0.92*(PI*wave).cos().powi(6)),
             11 => (spectrum(0.5+0.45*(TAU*(x+t*0.4)).sin()),0.57+0.43*(TAU*(x-t)).cos()),
             _ => (Color::BLACK,0.),
         };
@@ -139,32 +170,43 @@ impl App {
         let state=&mut self.art.preview;
         if state.mode!=selected {
             state.mode=selected;
-            let first=(0..6).find(|i|p.get(&format!("LED_REACT_EN{i}"))!=Some(&0)).unwrap_or(0);
-            state.trigger(first);
+            state.phase=0.35;
+            state.reacting=false;
         }
         let mut mode=selected;
-        let mut hover=None;
-        if mode==12 {
-            if lighting {
-                for i in 0..6 {
-                    let resp=hit(ui,button_area(i));
-                    if resp.hovered() { hover=Some(i); }
-                    if resp.clicked() { state.trigger(i); }
+        state.hovered=None;
+        if !lighting || selected==12 {
+            for i in 0..6 {
+                let resp=hit(ui,button_area(i)).union(hit(ui,label_area(i)));
+                if resp.hovered() {state.hovered=Some(i);}
+                if resp.clicked() {
+                    if lighting {state.trigger(i);}
+                    else {self.open_menu=Some(format!("K{i}"));}
                 }
             }
+            if !lighting {
+                text(ui,36.,594.,"Click a button or label to assign it.",15.,INK);
+            }
+        }
+        if mode==12 {
             let i=state.source;
             let enabled=p.get(&format!("LED_REACT_EN{i}"))!=Some(&0);
             let kind=p.get(&format!("LED_REACT_TYPE{i}")).copied().unwrap_or(0);
-            mode=if enabled {[1,3,5,4][kind as usize]} else {13};
+            mode=if enabled && state.reacting {[1,3,5,4][kind as usize]} else {13};
             if lighting {
-                let name=BUTTONS[hover.unwrap_or(i)];
-                let label=if !enabled && hover.is_none() {format!("{name} · Off")} else {name.into()};
+                let label=if let Some(index)=state.hovered {
+                    if p.get(&format!("LED_REACT_EN{index}"))==Some(&0) {
+                        format!("{} is off",BUTTONS[index])
+                    } else {format!("Try {}",BUTTONS[index])}
+                } else if !state.reacting {"Click a mouse button or label to preview it.".into()}
+                else if !enabled {format!("{} is off",BUTTONS[i])}
+                else {BUTTONS[i].into()};
                 text(ui,36.,594.,&label,15.,INK);
             }
         }
         let dynamic=!matches!(mode,2|9|13);
         if lighting && dynamic {
-            if selected!=12 { text(ui,36.,594.,"Live preview",15.,INK); }
+            if selected!=12 { text(ui,36.,594.,"Simulated lighting",15.,INK); }
             if button(ui,rect(225.,576.,146.,36.),if state.paused {"Play preview"} else {"Pause preview"},false) {
                 state.paused=!state.paused;
             }
@@ -172,6 +214,10 @@ impl App {
                 let dt=ui.input(|i|i.stable_dt).min(0.08);
                 let speed=if selected==12 {0.61} else {0.28+0.16*p["LED_CYCTIME"] as f32};
                 state.phase+=dt*speed;
+                if selected==12 && state.phase>=1. {
+                    state.reacting=false;
+                    mode=13;
+                }
                 ui.ctx().request_repaint();
             }
         }
@@ -196,8 +242,8 @@ impl App {
         if mode!=13 {underglow(ui,&pattern);}
         ui.painter().image(self.art.device.id(),rect(101.6,174.,204.8,384.),UV,Color::WHITE);
         ui.painter().image(self.art.emitter.id(),rect(178.4,459.6,51.2,51.2),UV,pattern.sample(0.5));
-        if let Some(i)=hover {
-            ui.painter().circle_filled(button_area(i).center(),6.,SKY);
+        if !lighting || selected==12 {
+            for i in 0..6 { guide(ui,i,state.hovered==Some(i)); }
         }
     }
 }
