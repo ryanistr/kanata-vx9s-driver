@@ -1074,7 +1074,7 @@ impl App {
             }
         }
         if self.busy {
-            ctx.request_repaint_after(Duration::from_millis(120));
+            ctx.request_repaint_after(Duration::from_millis(16));
         }
         // Recording: capture key events.
         if self.recording {
@@ -1503,7 +1503,16 @@ struct Hit;
 impl egui::Widget for Hit {
     fn ui(self, ui: &mut egui::Ui) -> egui::Response {
         let resp = ui.allocate_exact_size(ui.available_size(), egui::Sense::click()).1;
-        if resp.hovered() { ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand); }
+        if resp.hovered() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+            let pressed = resp.is_pointer_button_down_on();
+            let fill = if pressed { egui::Color32::from_white_alpha(52) } else { egui::Color32::from_white_alpha(24) };
+            let painter = ui.painter();
+            painter.rect_filled(resp.rect, 4.0, fill);
+            if !pressed {
+                painter.rect_stroke(resp.rect, 4.0, egui::Stroke::new(1.0, egui::Color32::from_rgba_unmultiplied(200, 60, 60, 160)), egui::StrokeKind::Inside);
+            }
+        }
         resp
     }
 }
