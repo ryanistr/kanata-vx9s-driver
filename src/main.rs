@@ -308,7 +308,9 @@ fn vk_from_key(key: egui::Key) -> Option<i32> {
 
 // ---------- App ----------
 enum Pending { Reload, Apply }
+enum Backups { Menu, Confirm(Library) }
 struct App {
+    backups: Option<Backups>,
     store: Store,
     p: Profile,
     index: usize,
@@ -370,6 +372,7 @@ impl App {
         let p = store.profiles[active].clone();
         if macros.is_empty() { macros = load_macros(&dir.join("macros")); }
         let mut app = App {
+            backups: None,
             store, p, index: active,
             tab: std::env::var("VX9S_TAB").ok().and_then(|v| v.parse::<usize>().ok()).map(|v| v.min(3)).unwrap_or(0),
             stage: 0, raw: None,
@@ -686,30 +689,92 @@ impl App {
         self.dashboard(ctx);
     }
 
-    fn import_profile(&mut self) {
-        if let Some(path) = rfd::FileDialog::new().add_filter("VX9S JSON", &["json"]).pick_file() {
-            if let Ok(text) = std::fs::read_to_string(&path) {
-                if let Ok(mut p) = serde_json::from_str::<Profile>(&text) {
-                    let mut merged = defaults();
-                    merged.extend(p);
-                    if validate(&merged).is_ok() {
-                        self.p = merged;
+    fn load_backup(&mut self, path: PathBuf) -> Result<()> {
+        let bytes = std::fs::read(path)?;
+        // Legacy single-profile exports are drafts, not library replacements.
+        if let Ok(fields) = serde_json::from_slice::<Profile>(&bytes) {
+            if fields.is_empty() { bail!("Empty profile"); }
+            let mut draft = defaults();
+            draft.extend(fields);
+            validate(&draft)?;
+            self.stage = draft["DPI_LEVEL"] as usize;
+            self.p = draft;
+            self.notice = "Profile loaded · Apply to save it to the mouse".into();
+        } else {
+            self.backups = Some(Backups::Confirm(Library::read_backup(&bytes)?));
+        }
+        Ok(())
+    }
+
+    fn backup_dialog(&mut self, ctx: &egui::Context, dialog: Backups) -> Result<()> {
+        let mut keep = true;
+        let modal = egui::Modal::new(egui::Id::new("backups")).show(ctx, |ui| -> Result<()> {
+            ui.set_width(390.);
+            ui.spacing_mut().item_spacing.y = 10.;
+            match &dialog {
+                Backups::Menu => {
+                    ui.heading("Backups");
+                    ui.label("Kanata keeps your previous save automatically.");
+                    ui.label("A backup includes all four profiles, button assignments and macros.");
+                    if ui.button("Save a copy…").clicked() {
+                        if let Some(path) = rfd::FileDialog::new().add_filter("Kanata backup", &["json"])
+                            .set_file_name("kanata-backup.json").save_file() {
+                            let mut copy = self.library();
+                            copy.store.active = self.index;
+                            copy.store.profiles[self.index] = self.p.clone();
+                            copy.write_backup(&path)?;
+                            self.notice = "Backup saved · All four profiles and macros included".into();
+                            keep = false;
+                        }
+                    }
+                    let previous = data_dir().join("previous.json");
+                    if ui.add_enabled(previous.is_file(), egui::Button::new("Restore previous save")).clicked() {
+                        self.load_backup(previous)?;
+                        keep = false;
+                    }
+                    if ui.button("Open backup or profile…").clicked() {
+                        if let Some(path) = rfd::FileDialog::new().add_filter("Kanata JSON", &["json"]).pick_file() {
+                            self.load_backup(path)?;
+                            keep = false;
+                        }
+                    }
+                }
+                Backups::Confirm(copy) => {
+                    ui.heading("Restore backup?");
+                    ui.label(format!("Replace your four local profiles and macro library with this backup ({} macros)? Unsaved edits will be discarded.", copy.macros.len()));
+                    ui.label("The mouse changes only when you click Apply.");
+                    if ui.button("Restore").clicked() {
+                        copy.save(&data_dir())?;
+                        self.store = copy.store.clone();
+                        self.macros = copy.macros.clone();
+                        self.index = self.store.active;
+                        self.p = self.store.profiles[self.index].clone();
                         self.stage = self.p["DPI_LEVEL"] as usize;
-                    } else {
-                        self.notice = "Invalid VX9S JSON profile".into();
+                        self.macro_sel = 0;
+                        self.event_row = None;
+                        self.notice = "Backup restored · Apply to write the selected profile to the mouse".into();
+                        keep = false;
                     }
                 }
             }
+            if ui.button("Cancel").clicked() { keep = false; }
+            Ok(())
+        });
+        let dismissed = modal.should_close();
+        modal.inner?;
+        if keep && !dismissed {
+            self.backups = Some(dialog);
         }
-    }
-
-    fn export_profile(&self) {
-        if let Some(path) = rfd::FileDialog::new().set_file_name("vx9s-profile.json").save_file() {
-            let _ = std::fs::write(&path, serde_json::to_string_pretty(&self.p).unwrap_or_default());
-        }
+        Ok(())
     }
 
     fn draw_dialogs(&mut self, ctx: &egui::Context) {
+        if let Some(dialog) = self.backups.take() {
+            if let Err(e) = self.backup_dialog(ctx, dialog) {
+                self.notice = format!("Backup error: {e}");
+            }
+            return;
+        }
         if let Some((op, sel, mut name)) = self.group_dialog.take() {
             let mut cancel = false;
             let mut confirm = false;
@@ -1015,7 +1080,7 @@ fn main() -> eframe::Result {
         ..Default::default()
     };
     eframe::run_native(
-        "VX9S Standalone",
+        "Kanata",
         options,
         Box::new(|cc| Ok(Box::new(App::new(cc)))),
     )

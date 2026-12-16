@@ -206,9 +206,6 @@ impl App {
                     else {self.open_menu=Some(format!("K{i}"));}
                 }
             }
-            if !lighting {
-                text(ui,36.,594.,"Click a button or label to assign it.",15.,INK);
-            }
         }
         if mode==12 {
             let i=state.source;
@@ -220,7 +217,7 @@ impl App {
                     if p.get(&format!("LED_REACT_EN{index}"))==Some(&0) {
                         format!("{} is off",BUTTONS[index])
                     } else {format!("Try {}",BUTTONS[index])}
-                } else if !state.reacting {"Click a mouse button or label to preview it.".into()}
+                } else if !state.reacting {String::new()}
                 else if !enabled {format!("{} is off",BUTTONS[i])}
                 else {BUTTONS[i].into()};
                 text(ui,36.,594.,&label,15.,INK);
@@ -229,8 +226,8 @@ impl App {
         let dynamic=!matches!(mode,2|9|13);
         let previous=state.last_time.take();
         if lighting && dynamic {
-            if selected!=12 { text(ui,36.,594.,"Simulated lighting",15.,INK); }
-            if button(ui,rect(225.,576.,146.,36.),if state.paused {"Play preview"} else {"Pause preview"},false) {
+            let x=if selected==12 {225.} else {131.};
+            if button(ui,rect(x,576.,146.,36.),if state.paused {"Play preview"} else {"Pause preview"},false) {
                 state.paused=!state.paused;
             }
             if !state.paused && !self.busy && ui.input(|i|i.focused) {

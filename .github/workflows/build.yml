@@ -26,7 +26,7 @@ jobs:
           Add-Type -AssemblyName System.Drawing
           $app = Get-Item dist/VX9S-Standalone.exe
           $icon = [Drawing.Icon]::ExtractAssociatedIcon($app.FullName)
-          if (!$icon -or $app.VersionInfo.ProductName -ne 'VX9S Standalone') { throw 'Missing Windows resources' }
+          if (!$icon -or $app.VersionInfo.ProductName -ne 'Kanata') { throw 'Missing Windows resources' }
           $icon.Dispose()
           Get-FileHash $app.FullName
       - uses: actions/upload-artifact@v4

@@ -135,7 +135,7 @@ impl App {
         let y = 248.+rise*56.;
         let size=112.-rise*44.;
         p.image(self.art.halo.id(),Rect::from_center_size(pos2(x,y),vec2(size,size)),UV,Color::WHITE);
-        p.image(self.art.logo.id(),rect(283.,335.+rise*24.,458.,71.),UV,Color::WHITE.gamma_multiply(1.-rise));
+        p.image(self.art.logo.id(),rect(301.,335.+rise*24.,422.,71.),UV,Color::WHITE.gamma_multiply(1.-rise));
         p.text(pos2(512.,456.),Align2::CENTER_CENTER,"B E Y O N D   T H E   H O R I Z O N",FontId::proportional(15.),INK);
         p.text(pos2(512.,633.),Align2::CENTER_CENTER,"Reading VX9S settings…",FontId::proportional(16.),INK);
         if self.art.motion {
@@ -154,7 +154,7 @@ impl App {
                 }
                 self.boot = None;
             }
-            ui.painter().image(self.art.logo.id(),rect(34.,24.,225.,35.),UV,Color::WHITE);
+            ui.painter().image(self.art.logo.id(),rect(34.,24.,208.,35.),UV,Color::WHITE);
             if ui.interact(rect(0.,0.,735.,87.),ui.id().with("drag"),Sense::drag()).drag_started() {
                 ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
             }
@@ -196,16 +196,21 @@ impl App {
             }
             let message = if self.recording {"Recording keys · Esc to finish"} else if self.notice.is_empty() {
                 match self.tab {
-                    0 => "Choose an action, then press Apply to save your assignments.",
+                    0 => "Click a mouse button or label to assign an action, then click Apply.",
                     1 => "Macro edits save locally. Assign a macro in Buttons, then apply it to the mouse.",
                     2 => "Apply saves the selected DPI stage and pointer settings.",
-                    3 if self.p["LED_TYPE"]==12 => "Each click simulates one response. Use the switches to enable buttons, then Apply to save.",
-                    _ => "Preview only. The mouse may differ in color, movement and timing. Apply saves your settings.",
+                    3 if self.p["LED_TYPE"]==12 => "Click a button or label on the mouse to preview its effect.",
+                    _ => "Lighting is simulated. Click Apply to save the effect to your mouse.",
                 }
             } else {&self.notice};
-            let status = rect(28.,616.,965.,32.);
-            fitted(ui,status,message);
-            if message.len()>105 { ui.interact(status,ui.id().with("status"),Sense::hover()).on_hover_text(message); }
+            let status = rect(28.,619.,968.,32.);
+            let line = ui.painter().layout_no_wrap(message.replace(['\r','\n']," "), FontId::proportional(15.),INK);
+            if line.size().x <= status.width() {
+                ui.painter().galley(status.center()-line.size()*0.5,line,INK);
+            } else {
+                fitted(ui,status,message);
+                ui.interact(status,ui.id().with("status"),Sense::hover()).on_hover_text(message);
+            }
             ui.painter().rect_filled(rect(0.,660.,1024.,77.),0.,Color::from_rgba_unmultiplied(244,249,255,170));
             text(ui,25.,698.,"Profile",16.,MUTED);
             for i in 0..4 {
@@ -218,11 +223,12 @@ impl App {
                     self.notice=format!("Local profile {} · Apply to write to mouse",i+1);
                 }
             }
-            for (i,s) in ["Import","Export","Reset"].into_iter().enumerate() {
-                if button(ui,rect(317.+91.*i as f32,679.,83.,38.),s,false) {
-                    match i { 0=>self.import_profile(), 1=>self.export_profile(), _=>self.reset_profile() }
-                }
+            if button(ui,rect(319.,679.,108.,38.),"Backups",false) {
+                self.recording=false;
+                self.open_menu=None;
+                self.backups=Some(super::Backups::Menu);
             }
+            if button(ui,rect(430.,679.,90.,38.),"Reset",false) { self.reset_profile(); }
             if button(ui,rect(717.,678.,122.,40.),"Reload",false) { self.start_reload(); }
             if button(ui,rect(850.,678.,150.,40.),"Apply",true) { self.start_apply(); }
             if self.busy {
