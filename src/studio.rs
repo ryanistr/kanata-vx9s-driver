@@ -20,7 +20,7 @@ impl App {
                         ui.painter().rect_filled(r,10.,if self.macro_sel==i {HOVER} else {FIELD});
                     }
                     fitted(ui,rect(r.left()+12.,r.top()+4.,r.width()-24.,25.),&name);
-                    fitted(ui,rect(r.left()+12.,r.top()+28.,r.width()-24.,23.),&m.group);
+                    fitted(ui,rect(r.left()+12.,r.top()+28.,r.width()-24.,23.),&format!("Group: {}",m.group));
                     if resp.on_hover_text(format!("{} / {name}",m.group)).clicked() {
                         selected=Some(i);
                     }
@@ -59,7 +59,7 @@ impl App {
         let events=rec_events(&entry.record);
         let mode=entry.record[60].min(2) as usize;
         let mut count=entry.record[61].max(1);
-        let steps=format!("{} steps",events.len());
+        let steps=if events.len()==1 {"1 step".to_string()} else {format!("{} steps",events.len())};
         text(ui,450.,200.,&steps,14.,MUTED);
         if button(ui,rect(708.,182.,135.,36.),"+ Add event",false) {
             self.open_event(false);

@@ -565,7 +565,9 @@ impl App {
                     self.led_params = LedProgram::parse(&event.led).expect("validated LED event");
                 }
             }
-            self.insert_key = format!("{:02}", e[1]);
+            self.insert_key = if e[1].is_ascii_digit() || e[1].is_ascii_uppercase() {
+                (e[1] as char).to_string()
+            } else { format!("{:02}", e[1]) };
             self.insert_delay = u16::from_le_bytes([e[6], e[7]]).to_string();
         }
         self.insert_for = Some(self.macro_sel);

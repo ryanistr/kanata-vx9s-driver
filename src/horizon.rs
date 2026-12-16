@@ -83,7 +83,7 @@ fn fitted(ui: &Ui, r: Rect, s: &str) {
 }
 
 fn panel(ui: &Ui, r: Rect, title: &str) {
-    ui.painter().rect_filled(r, 20., Color::from_white_alpha(199));
+    ui.painter().rect_filled(r, 20., Color::from_rgba_unmultiplied(249,251,255,210));
     text(ui, r.left()+24., r.top()+27., title, 18., INK);
 }
 
@@ -196,7 +196,7 @@ impl App {
             let status = rect(28.,616.,965.,32.);
             fitted(ui,status,message);
             if message.len()>105 { ui.interact(status,ui.id().with("status"),Sense::hover()).on_hover_text(message); }
-            ui.painter().rect_filled(rect(0.,660.,1024.,77.),0.,Color::from_white_alpha(150));
+            ui.painter().rect_filled(rect(0.,660.,1024.,77.),0.,Color::from_rgba_unmultiplied(244,249,255,170));
             text(ui,25.,698.,"Profile",16.,MUTED);
             for i in 0..4 {
                 let x=101.+i as f32*47.;
@@ -348,7 +348,13 @@ impl App {
         let channel=|c|display_channel(self.p[&format!("{prefix}{i}_{c}")]);
         let rgb=Color::from_rgb(channel("R"),channel("G"),channel("B"));
         let resp=hit(ui,r).on_hover_text("Edit color");
-        ui.painter().rect_filled(if resp.hovered() {r.expand(2.)} else {r},7.,rgb);
+        let chip=if resp.hovered() {r.expand(2.)} else {r};
+        // A diffuse shadow keeps even a white LED swatch visible on pearl.
+        for spread in 0..5 {
+            let shadow=chip.translate(vec2(0.,2.)).expand(spread as f32);
+            ui.painter().rect_filled(shadow,7.+spread as f32,Color::from_rgba_unmultiplied(31,55,105,16));
+        }
+        ui.painter().rect_filled(chip,7.,rgb);
         if resp.clicked() {
             self.color_for=Some((prefix.into(),i));
             self.color_val=rgb;
