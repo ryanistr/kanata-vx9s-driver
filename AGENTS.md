@@ -26,7 +26,8 @@
 
 - Target one VX9S only: USB `30FA:1040`, interface 1, usage `FF01:1`, report `07`, eight bytes. Preserve unknown blocks, the hardware slot order, dirty-block writes, readback checks and rollback.
 - Hover, preview and draft edits must not write to the mouse. Keep preview timing and direction separate from the USB encoding. Verify physical behavior separately from screen animation.
-- Preserve four local profiles, macro order, assignments and recovery of assigned macros. Keep saves atomic. JSON profile export is separate from DAT macro export.
+- Preserve four local profiles, macro order, assignments and recovery of assigned macros. Keep saves atomic. A full JSON backup includes all profiles and macros. Accept legacy single-profile JSON and keep DAT macro exchange. One recording must rotate the recovery copy only once.
+- White is the default shell. Keep `preview-color.txt` separate from device settings and profiles.
 - For UI tests use a temporary `LOCALAPPDATA` and synthetic data. Confirm the foreground window belongs to the test process before sending input. Stop only test-owned processes. Hardware tests require authorization, a fresh snapshot and restoration verified by readback.
 - Keep personal profiles, captures, logs, local tooling and binaries out of Git. Inspect the staged file list before pushing.
 

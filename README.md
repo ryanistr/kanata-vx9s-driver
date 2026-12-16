@@ -1,6 +1,6 @@
-![Kanata S VX9S Mouse Driver — Amane Kanata against a blue mountain skyline](docs/images/banner.jpg)
+![Kanata VX9S Mouse Driver — Amane Kanata against a blue mountain skyline](docs/images/banner.jpg)
 
-# Kanata VX9S Driver
+# Kanata
 
 An independent desktop driver for the **Fantech Kanata S VX9S** gaming mouse, written entirely in Rust. Remap all six buttons, record macros, tune DPI and preview RGB effects in one standalone app. It communicates directly with the mouse over USB, so you don't need the Fantech software.
 
@@ -20,6 +20,8 @@ Connect one VX9S, open the app and wait for **USB connected**. Choose one of fou
 
 Click a button on the mouse illustration or its label to open the matching assignment menu. Give a side button a keyboard shortcut, a media control or a saved macro.
 
+**Right-click the mouse preview** in Buttons or Lighting to choose White, Black or Pink. Kanata starts with White and remembers your choice separately from your lighting settings.
+
 ![Buttons tab with six clickable labels linked to the assignment list](docs/images/buttons.png)
 
 ### Record a macro
@@ -38,19 +40,19 @@ Choose which of the six stages the DPI button cycles through. Set each stage to 
 
 Explore **14 lighting modes**, including Comet Streak, Ambilight and Button Response. Adjust the palette, brightness, speed or direction where supported. In **Button Response**, click a label on the mouse to try that button's effect. The preview is a simulation; timing and colors can differ on the hardware.
 
-![Comet Streak with a seven-color palette, brightness, speed, symmetry and direction](docs/images/lighting.png)
+![White VX9S with an Ambilight preview and speed, symmetry and direction controls](docs/images/lighting.png)
 
-## Back up your settings
+## Backups
 
-- **Import** and **Export** transfer the selected profile as JSON. A profile references macros; it doesn't contain the macro library.
-- In **Macros → Manage library**, use DAT for re-import or TXT for a numbered, readable copy.
-- For a full Windows backup, close the app and copy `%LOCALAPPDATA%\VX9S-Standalone\profiles.json`. It holds all four profiles and the macro library.
+Kanata automatically keeps your previous save. To undo a change, choose **Backups → Restore previous save**. Click **Apply** when you're ready to update the mouse.
+
+Moving to another PC? **Backups → Save a copy** puts all four profiles, assignments and macros in one file. Choose **Open backup or profile** on the other PC to load it.
 
 ## Credits and license
 
 The driver code is available under the [MIT License](LICENSE).
 
 - Banner: [Amane Kanata](https://hololive.hololivepro.com/en/talents/amane-kanata/), [official portrait](https://hololive.hololivepro.com/wp-content/uploads/2024/07/Amane-Kanata_pr-img_01.png) cropped for the banner. Illustrator: **Oshioshio**. © COVER Corporation.
-- Mouse preview: adapted from the [Fantech Kanata S VX9S product image](https://fantechworld.com/products/kanata-s-vx9s).
+- Mouse previews: adapted from Fantech’s [white, black and pink VX9S product images](https://fantechworld.com/products/kanata-s-vx9s).
 
 The portrait, product imagery and trademarks belong to their respective owners and are outside the code license. This is an independent community project, unaffiliated with Fantech or COVER Corporation.
