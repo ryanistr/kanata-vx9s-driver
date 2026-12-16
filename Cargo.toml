@@ -3,7 +3,9 @@ name = "vx9s-standalone"
 version = "0.1.0"
 edition = "2021"
 authors = ["ryanistr"]
-description = "VX9S Standalone"
+description = "Independent Rust driver and configuration utility for the Fantech Kanata S VX9S"
+license = "MIT"
+repository = "https://github.com/ryanistr/kanata-vx9s-driver"
 
 [dependencies]
 anyhow = "1"
