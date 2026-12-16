@@ -102,11 +102,63 @@ pub struct Library {
 pub enum Edit { Create, Rename, RenameMacro, Delete, Reset, Add }
 
 impl Library {
+    pub fn check_backup(&self) -> Result<()> {
+        ensure!(self.store.active < self.store.profiles.len(), "Invalid active profile");
+        ensure!(self.macros.len() <= 256, "Too many macros");
+        for m in &self.macros {
+            ensure!(m.record.len() == 2621, "Invalid macro record");
+            ensure!(!m.group.trim().is_empty() && !m.group.chars().any(|c| c.is_control()
+                || r#"\/:*?"<>|"#.contains(c)), "Invalid macro group");
+        }
+        for p in &self.store.profiles {
+            crate::validate(p)?;
+            for i in 0..6 {
+                if p[&format!("K{i}")] == 9 {
+                    ensure!((p[&format!("MACRO{i}")] as usize) < self.macros.len(),
+                        "Button {} references a missing macro", i+1);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub fn read_backup(bytes: &[u8]) -> Result<Self> {
+        let backup: Self = serde_json::from_slice(bytes).context("Invalid Kanata backup")?;
+        backup.check_backup()?;
+        Ok(backup)
+    }
+
+    pub fn write_backup(&self, path: &Path) -> Result<()> {
+        self.check_backup()?;
+        let tmp = path.with_extension(format!("{}.tmp", std::process::id()));
+        fs::write(&tmp, serde_json::to_vec(self)?)?;
+        fs::rename(tmp, path)?;
+        Ok(())
+    }
+
     pub fn save(&self, dir: &Path) -> Result<()> {
         fs::create_dir_all(dir)?;
+        let path = dir.join("profiles.json");
+        let previous = dir.join("previous.json");
+        let bytes = serde_json::to_vec(self)?;
+        // Never rotate an unreadable save over a usable recovery copy.
+        match fs::read(&path) {
+            Ok(old) if old == bytes => return Ok(()),
+            Ok(old) => {
+                if let Ok(valid) = Self::read_backup(&old) {
+                    valid.write_backup(&previous)?;
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                if !previous.exists() && self.check_backup().is_ok() {
+                    self.write_backup(&previous)?;
+                }
+            }
+            Err(e) => return Err(e.into()),
+        }
         let tmp = dir.join(format!("profiles-{}.tmp", std::process::id()));
-        fs::write(&tmp, serde_json::to_vec(self)?)?;
-        fs::rename(tmp, dir.join("profiles.json"))?;
+        fs::write(&tmp, bytes)?;
+        fs::rename(tmp, path)?;
         Ok(())
     }
 
@@ -206,6 +258,27 @@ impl Library {
 mod tests {
     use super::*;
     #[test]
+    fn backup_preserves_bindings_and_survives_corrupt_primary() {
+        let dir = std::env::temp_dir().join(format!("kanata-backup-{}", std::process::id()));
+        let mut lib = Library { store: Store::default(), macros: vec![MacroRec::blank("Test")] };
+        lib.store.active = 3;
+        lib.store.profiles[3].insert("K4".into(),9);
+        lib.store.profiles[3].insert("MACRO4".into(),0);
+        lib.save(&dir).unwrap();
+        lib.macros[0].record[61] = 5;
+        lib.save(&dir).unwrap();
+        lib.save(&dir).unwrap();
+        fs::write(dir.join("profiles.json"), b"{").unwrap();
+        lib.save(&dir).unwrap();
+        let mut old = Library::read_backup(&fs::read(dir.join("previous.json")).unwrap()).unwrap();
+        assert_eq!(old.store.active,3);
+        assert_eq!(old.store.profiles,lib.store.profiles);
+        assert_eq!(old.macros[0].record[61],1);
+        old.macros.clear();
+        assert!(Library::read_backup(&serde_json::to_vec(&old).unwrap()).is_err());
+        fs::remove_dir_all(dir).unwrap();
+    }
+    #[test]
     fn rename_and_delay_survive_reload_without_rebinding() {
         let mut m = MacroRec::blank("Office");
         m.record[63] = 1;
@@ -275,6 +348,7 @@ mod tests {
         }
         assert_eq!(lib.macros.last().unwrap().group, "Custom");
         fs::remove_file(dir.join("profiles.json")).unwrap();
+        fs::remove_file(dir.join("previous.json")).unwrap();
         fs::remove_dir(dir).unwrap();
     }
 }
