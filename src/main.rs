@@ -84,6 +84,19 @@ fn read_block(dev: &hidapi::HidDevice, address: u16) -> Result<[u8; 8]> {
 const TERMINATOR: [u8; 8] = [1, 0, 0x9b, 4, 0x7f, 0, 0x14, 4];
 
 fn snapshot(dev: &hidapi::HidDevice) -> Result<Blocks> {
+    // First block read after opening the device can return zeros; warm up
+    // (mirrors the Python reference) and retry once on any failure.
+    let _ = read_block(dev, 8);
+    match snapshot_inner(dev) {
+        Ok(blocks) => Ok(blocks),
+        Err(e) => {
+            let _ = read_block(dev, 8);
+            snapshot_inner(dev).map_err(|_| e)
+        }
+    }
+}
+
+fn snapshot_inner(dev: &hidapi::HidDevice) -> Result<Blocks> {
     let mut out = Blocks::new();
     let mut addrs: Vec<u16> = vec![8, 16, 24, 32, 40, 48, 56, 104, 110, 112, 120, 127];
     addrs.extend((152..720).step_by(8));
