@@ -4,6 +4,14 @@ use crate::{display_channel, Profile};
 use egui::{pos2, Rect};
 use std::f32::consts::{PI, TAU};
 
+const SHELLS: [&str;3] = ["White", "Black", "Pink"];
+
+pub(super) fn saved_shell() -> usize {
+    std::fs::read_to_string(crate::data_dir().join("preview-color.txt")).ok()
+        .and_then(|s| SHELLS.iter().position(|&name| name == s.trim()))
+        .unwrap_or(0)
+}
+
 pub(super) struct Playback {
     mode: i32,
     phase: f32,
@@ -197,9 +205,11 @@ impl App {
         }
         let mut mode=selected;
         state.hovered=None;
+        let mut shell=ui.interact(rect(115.,220.,178.,325.),ui.id().with("mouse-shell"),egui::Sense::click());
         if !lighting || selected==12 {
             for i in 0..6 {
                 let resp=hit(ui,button_area(i)).union(hit(ui,label_area(i)));
+                shell=shell.union(resp.clone());
                 if resp.hovered() {state.hovered=Some(i);}
                 if resp.clicked() {
                     if lighting {state.trigger(i);}
@@ -207,6 +217,24 @@ impl App {
                 }
             }
         }
+        if state.hovered.is_none() {
+            shell=shell.on_hover_text("Right-click to change mouse color");
+        }
+        shell.context_menu(|menu| {
+            menu.set_min_width(145.);
+            menu.label("Mouse color");
+            for (i,name) in SHELLS.into_iter().enumerate() {
+                if menu.selectable_label(self.art.shell_index==i,name).clicked() {
+                    self.art.shell_index=i;
+                    let dir=crate::data_dir();
+                    if let Err(e)=std::fs::create_dir_all(&dir)
+                        .and_then(|_|std::fs::write(dir.join("preview-color.txt"),name)) {
+                        self.notice=format!("Could not remember mouse color: {e}");
+                    }
+                    menu.close_menu();
+                }
+            }
+        });
         if mode==12 {
             let i=state.source;
             let enabled=p.get(&format!("LED_REACT_EN{i}"))!=Some(&0);
@@ -262,8 +290,9 @@ impl App {
         };
         ui.painter().image(self.art.shadow.id(),rect(69.6,142.,268.8,448.),UV,Color::WHITE);
         if mode!=13 {underglow(ui,&pattern);}
-        ui.painter().image(self.art.device.id(),rect(101.6,174.,204.8,384.),UV,Color::WHITE);
-        ui.painter().image(self.art.emitter.id(),rect(178.4,459.6,51.2,51.2),UV,pattern.sample(0.5));
+        let (device,emitter)=&self.art.shells[self.art.shell_index];
+        ui.painter().image(device.id(),rect(101.6,174.,204.8,384.),UV,Color::WHITE);
+        ui.painter().image(emitter.id(),rect(178.4,459.6,51.2,51.2),UV,pattern.sample(0.5));
         if !lighting || selected==12 {
             for i in 0..6 { guide(ui,i,state.hovered==Some(i)); }
         }
