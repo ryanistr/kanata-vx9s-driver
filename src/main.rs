@@ -1,5 +1,8 @@
 // VX9S Standalone — native Windows GUI (eframe/egui) over the lib codec.
 #![cfg(windows)]
+#![windows_subsystem = "windows"]
+
+mod horizon;
 
 use anyhow::{bail, Context, Result};
 use std::collections::BTreeMap;
@@ -14,8 +17,6 @@ const MODES: [&str; 14] = [
     "Mono Water Effect", "Comet Streak", "Neon", "Ambilight", "Flicker", "Star Trek",
     "Ripple", "Enraptured", "Button Response", "LED Off",
 ];
-const TABS: [&str; 4] = ["Base Setting", "Macro", "Advanced Setting", "LED Setting"];
-const TAB_FILES: [&str; 4] = ["main", "mac", "advanced", "led"];
 const EXTENDED: &[(i32, &str)] = &[
     (12, "Show Desktop"), (13, "Double Click"), (14, "Rapid Fire"), (15, "LED Loop"),
     (16, "DPI +"), (17, "DPI -"), (18, "Fn"), (19, "Office"), (20, "Game I"), (21, "Game II"), (22, "Game III"),
@@ -25,14 +26,7 @@ const EXTENDED: &[(i32, &str)] = &[
     (38, "Close Window"), (39, "Select All"), (40, "Search"),
 ];
 const SPEEDS: [u32; 11] = [1, 2, 4, 6, 8, 10, 12, 14, 16, 18, 20];
-const KEYS: [(f32, f32); 6] = [
-    (350.0, 253.0), (350.0, 328.0), (350.0, 401.0),
-    (822.0, 253.0), (822.0, 328.0), (822.0, 401.0),
-];
-const PROFILES_X: [f32; 4] = [57.0, 148.0, 240.0, 332.0];
 const SLOTS_HERE: [usize; 6] = [0, 2, 1, 5, 4, 3];
-const TAB_X: [f32; 4] = [100.0, 270.0, 750.0, 920.0];
-
 fn key_label(v: i32) -> String {
     if v >= 4096 {
         let mods = (v >> 8) & 15;
@@ -324,7 +318,8 @@ struct App {
     notice: String,
     busy: bool,
     rx: Option<Receiver<(Pending, Result<Blocks, String>)>>,
-    textures: BTreeMap<String, egui::TextureHandle>,
+    art: horizon::Art,
+    boot: Option<std::time::Instant>,
     open_menu: Option<String>,
     macros: Vec<MacroRec>,
     macro_sel: usize,
@@ -356,23 +351,7 @@ fn load_texture(ctx: &egui::Context, name: &str, bytes: &[u8]) -> egui::TextureH
 impl App {
     fn new(cc: &eframe::CreationContext<'_>) -> Self {
         let ctx = &cc.egui_ctx;
-        ctx.set_visuals(egui::Visuals::dark());
-        let mut textures = BTreeMap::new();
-        for (tab, name) in TAB_FILES.iter().enumerate() {
-            for state in ["normal", "down"] {
-                let bytes: &[u8] = match (tab, state) {
-                    (0, "normal") => include_bytes!("../assets/main_normal.jpg"),
-                    (0, _) => include_bytes!("../assets/main_down.jpg"),
-                    (1, "normal") => include_bytes!("../assets/mac_normal.jpg"),
-                    (1, _) => include_bytes!("../assets/mac_down.jpg"),
-                    (2, "normal") => include_bytes!("../assets/advanced_normal.jpg"),
-                    (2, _) => include_bytes!("../assets/advanced_down.jpg"),
-                    (_, "normal") => include_bytes!("../assets/led_normal.jpg"),
-                    _ => include_bytes!("../assets/led_down.jpg"),
-                };
-                textures.insert(format!("{name}_{state}"), load_texture(ctx, &format!("{name}_{state}"), bytes));
-            }
-        }
+        let art = horizon::Art::new(ctx);
         let dir = data_dir();
         let mut library = Library { store: Store::default(), macros: Vec::new() };
         if let Ok(text) = std::fs::read_to_string(dir.join("profiles.json")) {
@@ -395,7 +374,7 @@ impl App {
             tab: std::env::var("VX9S_TAB").ok().and_then(|v| v.parse::<usize>().ok()).map(|v| v.min(3)).unwrap_or(0),
             stage: 0, raw: None,
             notice: String::new(), busy: false, rx: None,
-            textures, open_menu: None, macros, macro_sel: 0, group_dialog: None,
+            art, boot: Some(std::time::Instant::now()), open_menu: None, macros, macro_sel: 0, group_dialog: None,
             recording: false, shortcut_for: None, shortcut_key: String::new(),
             event_row: None, event_action: 0, event_position: 0,
             motion: (0,0), dpi_code: 1, led_params: LedProgram::parse(LED_PRESETS[0]).unwrap(),
@@ -412,6 +391,7 @@ impl App {
     }
 
     fn start_reload(&mut self) {
+        self.notice = "Reading mouse settings…".into();
         let (tx, rx) = channel();
         self.rx = Some(rx);
         self.busy = true;
@@ -538,21 +518,17 @@ impl App {
         egui::Rect::from_min_size(egui::Pos2::new(x, y), egui::Vec2::new(w, h))
     }
 
-    fn label(&self, ui: &mut egui::Ui, x: f32, y: f32, text: &str, color: egui::Color32) {
-        let r = self.rect(x - 60.0, y - 10.0, 120.0, 20.0);
-        ui.put(r, egui::Label::new(egui::RichText::new(text).color(color).size(15.0)).halign(egui::Align::Center));
-    }
-
     fn slider(&self, ui: &mut egui::Ui, x: f32, y: f32, w: f32, value: i32, lo: i32, hi: i32, inverted: bool) -> Option<i32> {
         let rect = self.rect(x - 4.0, y - 12.0, w + 8.0, 24.0);
-        let resp = ui.interact(rect, egui::Id::new(format!("slider{x}{y}")), egui::Sense::click_and_drag());
+        let resp = ui.interact(rect, egui::Id::new(format!("slider{x}{y}")), egui::Sense::click_and_drag()).on_hover_cursor(egui::CursorIcon::PointingHand);
         let frac = ((value - lo) as f32 / (hi - lo).max(1) as f32).clamp(0.0, 1.0);
         let frac = if inverted { 1.0 - frac } else { frac };
         let kx = x + w * frac;
         let painter = ui.painter();
         painter.line_segment([egui::Pos2::new(x, y), egui::Pos2::new(x + w, y)], egui::Stroke::new(2.0, egui::Color32::from_gray(120)));
-        painter.line_segment([egui::Pos2::new(x, y), egui::Pos2::new(kx, y)], egui::Stroke::new(2.0, egui::Color32::RED));
-        painter.circle_stroke(egui::Pos2::new(kx, y), 7.0, egui::Stroke::new(2.0, egui::Color32::RED));
+        painter.line_segment([egui::Pos2::new(x, y), egui::Pos2::new(kx, y)], egui::Stroke::new(2.0, horizon::SKY));
+        painter.circle_filled(egui::pos2(kx, y), if resp.hovered() { 9. } else { 7. }, horizon::SKY);
+        painter.circle_filled(egui::pos2(kx, y), 3., egui::Color32::WHITE);
         if resp.clicked() || resp.dragged() {
             if let Some(pos) = ui.ctx().input(|i| i.pointer.interact_pos()) {
                 let f = ((pos.x - x) / w).clamp(0.0, 1.0);
@@ -564,268 +540,21 @@ impl App {
         None
     }
 
-    fn dropdown(&mut self, ui: &mut egui::Ui, id: &str, x: f32, y: f32, w: f32, current: &str, items: &[String]) -> Option<usize> {
-        let rect = self.rect(x, y, w, 34.0);
-        let resp = ui.put(rect, egui::Button::new(egui::RichText::new(current).color(egui::Color32::WHITE))
-            .fill(egui::Color32::from_black_alpha(175))
-            .stroke(egui::Stroke::new(1.0, egui::Color32::from_rgb(120, 28, 28)))
-            .min_size(rect.size()));
-        let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
-        let center = rect.right_center() - egui::vec2(11., 0.);
-        ui.painter().add(egui::Shape::convex_polygon(
-            vec![center + egui::vec2(-4., -2.), center + egui::vec2(4., -2.), center + egui::vec2(0., 3.)],
-            egui::Color32::LIGHT_GRAY, egui::Stroke::NONE));
-        if resp.clicked() {
-            self.open_menu = if self.open_menu.as_deref() == Some(id) { None } else { Some(id.to_string()) };
-        }
-        if self.open_menu.as_deref() == Some(id) {
-            let mut chosen = None;
-            egui::Area::new(egui::Id::new(format!("menu_{id}")))
-                .fixed_pos(egui::Pos2::new(x, y + 36.0))
-                .order(egui::Order::Foreground)
-                .show(ui.ctx(), |ui| {
-                    egui::Frame::popup(ui.style())
-                        .fill(egui::Color32::from_black_alpha(238))
-                        .stroke(egui::Stroke::new(1.0, egui::Color32::from_rgb(120, 28, 28)))
-                        .show(ui, |ui| {
-                        for (j, item) in items.iter().enumerate() {
-                            let b = egui::Button::new(egui::RichText::new(item).color(egui::Color32::WHITE))
-                                .fill(egui::Color32::from_black_alpha(110))
-                                .min_size(egui::vec2(190.0, 24.0));
-                            if ui.add(b).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
-                                chosen = Some(j);
-                            }
-                        }
-                    });
-                });
-            if chosen.is_some() {
-                self.open_menu = None;
-            }
-            return chosen;
-        }
-        None
-    }
-
     fn set_key(&mut self, key: &str, v: i32) {
         self.p.insert(key.to_string(), v);
     }
 
-    fn draw_base(&mut self, ui: &mut egui::Ui) {
-        for i in 0..6 {
-            let (x, y) = KEYS[i];
-            let k = format!("K{i}");
-            let v = self.p[&k];
-            let label = if v == 9 {
-                let idx = self.p[&format!("MACRO{i}")];
-                if idx >= 0 && (idx as usize) < self.macros.len() {
-                    macro_name(&self.macros[idx as usize].record)
-                } else {
-                    "Macro".to_string()
-                }
-            } else {
-                key_label(v)
-            };
-            self.label(ui, x - 60.0, y, &label, egui::Color32::WHITE);
-            let rect = self.rect(x - 163.0, y - 17.0, 178.0, 34.0);
-            if ui.put(rect, invisible_btn()).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
-                self.open_menu = Some(format!("key{i}"));
-            }
-            if self.open_menu.as_deref() == Some(format!("key{i}").as_str()) {
-                let mut chosen: Option<i32> = None;
-                let mut macro_pick: Option<usize> = None;
-                let mut shortcut = false;
-                egui::Area::new(egui::Id::new(format!("keymenu{i}")))
-                    .fixed_pos(egui::Pos2::new(x - 158.0, y + 15.0))
-                    .order(egui::Order::Foreground)
-                    .show(ui.ctx(), |ui| {
-                        egui::Frame::popup(ui.style()).show(ui, |ui| {
-                            for n in 1..=6 {
-                                if ui.button(NAMES[n as usize]).clicked() { chosen = Some(n); }
-                            }
-                            for (title, entries) in [("Extend", &EXTENDED[..6]), ("Media", &EXTENDED[10..]), ("Profiles Selection", &EXTENDED[6..10])] {
-                                ui.menu_button(title, |ui| {
-                                    for &(n, name) in entries {
-                                        if ui.button(name).clicked() { chosen = Some(n); }
-                                    }
-                                });
-                            }
-                            if ui.button("Shortcut…").clicked() { shortcut = true; }
-                            ui.separator();
-                            egui::ScrollArea::vertical().max_height(160.0).show(ui, |ui| {
-                            ui.label("Macro:");
-                            for (idx, m) in self.macros.iter().enumerate() {
-                                if ui.button(format!("{} / {}", m.group, macro_name(&m.record))).clicked() {
-                                    macro_pick = Some(idx);
-                                }
-                            }
-                            });
-                        });
-                    });
-                if let Some(n) = chosen {
-                    self.set_key(&k, n);
-                    self.open_menu = None;
-                } else if let Some(idx) = macro_pick {
-                    self.p.insert(k.clone(), 9);
-                    self.p.insert(format!("MACRO{i}"), idx as i32);
-                    self.open_menu = None;
-                } else if shortcut {
-                    self.open_menu = None;
-                    self.shortcut_for = Some(i);
-                    self.shortcut_key = if v >= 4096 { shortcut_name(v as u8) } else { String::new() };
-                    self.shortcut_mods = std::array::from_fn(|b| v >= 4096 && v & (1 << (8 + b)) != 0);
-                }
-            }
-        }
-    }
-
-    fn draw_advanced(&mut self, ui: &mut egui::Ui) {
-        let rows: [(f32, f32, f32, &str, &str, i32, i32); 3] = [
-            (139.0, 256.0, 291.0, "DPI_SPEED", "Mouse Sensitivity", 1, 11),
-            (139.0, 488.0, 291.0, "WHEEL_SPEED", "Scroll Speed", 1, 11),
-            (574.0, 256.0, 225.0, "FIRE_TIME", "Double Click Speed", 8, 300),
-        ];
-        for (x, y, w, key, label, lo, hi) in rows {
-            self.label(ui, x + 53.0, y - 32.0, label, egui::Color32::WHITE);
-            let cur = self.p[key];
-            if let Some(v) = self.slider(ui, x + w * (lo as f32 / hi as f32), y, w * (1.0 - lo as f32 / hi as f32), cur, lo, hi, false) {
-                self.set_key(key, v);
-            }
-            let suffix = if key == "FIRE_TIME" { format!("{cur} / {hi}ms") } else { format!("{cur} / {hi}") };
-            self.label(ui, x + w + 46.0, y, &suffix, egui::Color32::WHITE);
-        }
-        self.label(ui, 610.0, 337.0, "DPI Control", egui::Color32::WHITE);
-        for i in 0..6 {
-            let x = 587.0 + (i as f32 * 56.4).round();
-            let en_key = format!("DPI_SET_EN{i}");
-            if self.p[&en_key] == 1 {
-                ui.painter().rect_filled(self.rect(x - 5.0, 365.0, 10.0, 10.0), 0.0, egui::Color32::from_rgb(172, 0, 0));
-            }
-            if ui.put(self.rect(x - 12.0, 358.0, 24.0, 23.0), invisible_btn()).clicked() {
-                let v = 1 - self.p[&en_key];
-                self.set_key(&en_key, v);
-            }
-            let val = vx9s_standalone::DPI[self.p[&format!("DPI_SET{i}")] as usize];
-            let col = if self.stage == i { egui::Color32::from_rgb(0, 191, 255) } else { egui::Color32::WHITE };
-            self.label(ui, x, 408.0, &val.to_string(), col);
-            let rgb = egui::Color32::from_rgb(
-                display_channel(self.p[&format!("DPI{i}_R")]),
-                display_channel(self.p[&format!("DPI{i}_G")]),
-                display_channel(self.p[&format!("DPI{i}_B")]));
-            ui.painter().rect_filled(self.rect(x - 13.0, 428.0, 26.0, 5.0), 0.0, rgb);
-            if ui.put(self.rect(x - 25.0, 394.0, 51.0, 43.0), invisible_btn()).clicked() {
-                self.stage = i;
-                self.set_key("DPI_LEVEL", i as i32);
-            }
-            if ui.put(self.rect(x - 16.0, 424.0, 32.0, 14.0), invisible_btn()).clicked() {
-                self.color_for = Some(("DPI".into(), i));
-                self.color_val = rgb;
-            }
-        }
-        let level = self.stage.min(5);
-        let key = format!("DPI_SET{level}");
-        if let Some(v) = self.slider(ui, 593.0, 466.0, 294.0, self.p[&key], 0, 16, false) {
-            self.set_key(&key, v);
-        }
-    }
-
-    fn draw_led(&mut self, ui: &mut egui::Ui) {
-        let mode = self.p["LED_TYPE"];
-        // Button Response (12) and LED Off (13) first for quick access.
-        const LED_ORDER: [usize; 14] = [12, 13, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11];
-        let items: Vec<String> = LED_ORDER.iter().map(|&m| MODES[m].to_string()).collect();
-        if let Some(j) = self.dropdown(ui, "ledmode", 655.0, 218.0, 174.0, MODES[mode as usize], &items) {
-            self.set_key("LED_TYPE", LED_ORDER[j] as i32);
-        }
-        // The skin contains static swatches, slider rails and radio outlines.
-        ui.painter().rect_filled(self.rect(586., 263., 307., 264.), 0., egui::Color32::BLACK);
-        if [1, 3, 4, 5].contains(&mode) {
-            for i in 0..7 {
-                let x = 640.0 + i as f32 * 34.0;
-                let rgb = egui::Color32::from_rgb(
-                    display_channel(self.p[&format!("LED_USER{i}_R")]),
-                    display_channel(self.p[&format!("LED_USER{i}_G")]),
-                    display_channel(self.p[&format!("LED_USER{i}_B")]));
-                ui.painter().rect_filled(self.rect(x, 282.0, 20.0, 20.0), 0.0, rgb);
-                if ui.put(self.rect(x, 282.0, 20.0, 20.0), invisible_btn()).clicked() {
-                    self.color_for = Some(("LED_USER".into(), i));
-                    self.color_val = rgb;
-                }
-                let mut en = (self.p["CYC_7COL_EN"] >> i) & 1 == 1;
-                if ui.put(self.rect(x, 314.0, 20.0, 22.0), egui::Checkbox::without_text(&mut en)).changed() {
-                    let v = self.p["CYC_7COL_EN"] ^ (1 << i);
-                    self.set_key("CYC_7COL_EN", v);
-                }
-            }
-        }
-        if [2, 3, 4, 5].contains(&mode) {
-            self.label(ui, 637.0, 385.0, "Brightness", egui::Color32::WHITE);
-            if let Some(v) = self.slider(ui, 692.0, 385.0, 169.0, self.p["LED_BRIGHT"], 0, 6, true) {
-                self.set_key("LED_BRIGHT", v);
-            }
-        }
-        if !matches!(mode, 2 | 9 | 12 | 13) {
-            self.label(ui, 637.0, 414.0, "Speed", egui::Color32::WHITE);
-            if let Some(v) = self.slider(ui, 692.0, 414.0, 169.0, self.p["LED_CYCTIME"], 0, 5, false) {
-                self.set_key("LED_CYCTIME", v);
-            }
-        }
-        if [3, 4, 5, 7].contains(&mode) {
-            let mut sym = self.p["LED_FEATURE_SYMMETRY"] == 1;
-            if ui.put(self.rect(610., 436., 120., 24.), egui::Checkbox::new(&mut sym, "Symmetry")).changed() {
-                self.set_key("LED_FEATURE_SYMMETRY", i32::from(sym));
-            }
-        }
-        let directions = match mode { 3 => 4, 4 | 5 => 3, 7 | 10 => 2, _ => 0 };
-        if directions > 0 {
-            let dirs = ["Clockwise", "Anti Clockwise", "Two way", "Overwrite"];
-            let positions = [(616.0, 472.0), (756.0, 472.0), (616.0, 495.0), (756.0, 495.0)];
-            for (d, (x, y)) in positions.iter().take(directions).enumerate() {
-                let selected = self.p["LED_FEATURE_DIREC"] == d as i32;
-                if ui.put(self.rect(x - 6., y - 11., 120., 22.), egui::RadioButton::new(selected, dirs[d])).clicked() {
-                    self.set_key("LED_FEATURE_DIREC", d as i32);
-                }
-            }
-        }
-        if mode == 12 {
-            let effects = [1, 3, 5, 4].map(|n| MODES[n].to_owned());
-            let positions = [(200., 270.), (103., 222.), (301., 222.),
-                             (333., 324.), (78., 345.), (73., 384.)];
-            for (i, (x, y)) in positions.into_iter().enumerate() {
-                let enable = format!("LED_REACT_EN{i}");
-                let kind = format!("LED_REACT_TYPE{i}");
-                let mut checked = self.p.get(&enable).copied().unwrap_or(1) != 0;
-                let selected = self.p.get(&kind).copied().unwrap_or(0) as usize;
-                let response = ui.put(self.rect(x - 3., y - 3., 20., 20.),
-                    egui::Checkbox::without_text(&mut checked));
-                if response.changed() {
-                    self.p.insert(enable, i32::from(checked));
-                }
-                response.on_hover_text(format!("Button {}: {}", i + 1, key_label(self.p[&format!("K{i}")])));
-                if let Some(j) = self.dropdown(ui, &kind, x + 18., y - 10., 162., &effects[selected], &effects) {
-                    self.p.insert(kind, j as i32);
-                }
-            }
-            return;
-        }
-        for (i, (x, y)) in [(265.0, 276.0), (365.0, 228.0), (165.0, 228.0), (395.0, 327.0), (137.0, 348.0), (137.0, 387.0)].iter().enumerate() {
-            self.label(ui, *x, *y, &key_label(self.p[&format!("K{i}")]), egui::Color32::WHITE);
-        }
-    }
-
     fn draw_macros(&mut self, ui: &mut egui::Ui) {
-        // Three list boxes like the original: macros | events | raw
+        self.macro_panels(ui);
         let items: Vec<String> = self.macros.iter().enumerate()
             .map(|(_, m)| format!("{} / {}", m.group, macro_name(&m.record))).collect();
         let mut chosen: Option<usize> = None;
         let mut edit = false;
         for (bi, bx) in [39.0f32, 280.0, 522.0].iter().enumerate() {
-            egui::Area::new(egui::Id::new(format!("macbox{bi}")))
-                .fixed_pos(egui::Pos2::new(*bx, 199.0))
-                .show(ui.ctx(), |ui| {
-                    egui::Frame::none().show(ui, |ui| {
-                        ui.set_width(198.0);
-                        ui.set_height(315.0);
-                        egui::ScrollArea::vertical().max_height(315.0).show(ui, |ui| {
+            ui.scope_builder(egui::UiBuilder::new().id_salt(("macbox",bi))
+                .max_rect(self.rect(*bx, 222., 202., 282.)), |ui| {
+                    ui.set_clip_rect(ui.max_rect());
+                    egui::ScrollArea::vertical().max_height(282.).show(ui, |ui| {
                             if bi == 0 {
                                 for (idx, text) in items.iter().enumerate() {
                                     if ui.selectable_label(self.macro_sel == idx, text).clicked() {
@@ -837,7 +566,7 @@ impl App {
                                 if bi == 1 {
                                     for (ei, e) in events.iter().enumerate() {
                                         ui.horizontal(|ui| {
-                                            let row = ui.selectable_label(self.event_row == Some(ei), describe_event(e));
+                                            let row = ui.add_sized([146., 24.], egui::SelectableLabel::new(self.event_row == Some(ei), describe_event(e)));
                                             if self.insert_for.is_none() && (row.clicked() || row.double_clicked()) {
                                                 self.event_row = Some(ei);
                                                 edit = row.double_clicked();
@@ -861,7 +590,6 @@ impl App {
                                     }
                                 }
                             }
-                        });
                     });
                 });
         }
@@ -883,7 +611,7 @@ impl App {
         }
         // Buttons row
         for (x, label) in [(136.0, "Record"), (376.0, "Insert Event"), (620.0, "New Macro")] {
-            if ui.put(self.rect(x - 95.0, 515.0, 190.0, 34.0), egui::Button::new(label)).clicked() {
+            if ui.put(self.rect(x - 95.0, 515.0, 190.0, 34.0), egui::Button::new(if self.recording && label == "Record" { "Stop recording" } else { label })).clicked() {
                 match label {
                     "Record" => { self.insert_for = None; self.recording = !self.recording; }
                     "Insert Event" => { self.open_event(false); }
@@ -897,23 +625,13 @@ impl App {
             let mut mode = self.macros[self.macro_sel].record[60] as i32;
             let mut times = self.macros[self.macro_sel].record[61].max(1) as i32;
             let mut dirty = false;
-            let modes = [(2, "Cycle until the key released"), (1, "Cycle until the key clicked again"), (0, "Specified cycle times")];
-            for (i, (code, text)) in modes.into_iter().enumerate() {
-                let y = [196.0, 236.0, 272.0][i];
-                let width = if code == 0 { 158.0 } else { 250.0 };
-                let hit = ui.interact(self.rect(742.0, y - 12.0, width, 24.0),
-                    ui.id().with(("playback", code)), egui::Sense::click());
-                if mode == code {
-                    ui.painter().circle_filled(egui::pos2(762.0, y), 5.5, egui::Color32::RED);
-                }
-                ui.painter().text(egui::pos2(777.0, y), egui::Align2::LEFT_CENTER, text,
-                    egui::FontId::proportional(13.0), if hit.hovered() { egui::Color32::WHITE } else { egui::Color32::LIGHT_GRAY });
-                if hit.clicked() {
+            for (i, (code, text)) in [(2,"While held"),(1,"Toggle on click"),(0,"Repeat count")].into_iter().enumerate() {
+                if ui.put(self.rect(750., 215. + i as f32 * 30., 144., 26.), egui::RadioButton::new(mode == code,text)).clicked() {
                     mode = code;
                     dirty = true;
                 }
             }
-            if mode == 0 && ui.put(self.rect(904.0, 263.0, 70.0, 18.0),
+            if mode == 0 && ui.put(self.rect(903.,275.,65.,26.),
                 egui::DragValue::new(&mut times).range(1..=255)).changed() {
                 dirty = true;
             }
@@ -924,7 +642,6 @@ impl App {
                 self.save_macros();
             }
         }
-        self.label(ui, 858.0, 303.0, "Macro editor", egui::Color32::WHITE);
         for (row, (op, title)) in [(Edit::Create, "New group"), (Edit::Rename, "Rename group"),
             (Edit::Delete, "Delete group"), (Edit::Reset, "Reset all groups"),
             (Edit::RenameMacro, "Rename macro")].into_iter().enumerate() {
@@ -942,7 +659,7 @@ impl App {
         if ui.put(self.rect(750.0, 321.0, 220.0, 25.0), egui::Button::new("Import group")).clicked() {
             self.import_group();
         }
-        if ui.put(self.rect(750.0, 351.0, 130.0, 25.0), egui::Button::new("Export readable TXT")).clicked() {
+        if ui.put(self.rect(750.0, 351.0, 130.0, 25.0), egui::Button::new("Export TXT")).clicked() {
             self.export_group(true);
         }
         if ui.put(self.rect(885.0, 351.0, 85.0, 25.0), egui::Button::new("Export DAT")).clicked() {
@@ -951,9 +668,6 @@ impl App {
         if self.event_row.is_some() && (edit || ui.put(self.rect(750.0, 381.0, 220.0, 25.0),
             egui::Button::new("Change Parameters")).clicked()) {
             self.open_event(true);
-        }
-        if self.recording {
-            self.label(ui, 510.0, 590.0, "Recording… press keys, Esc to finish", egui::Color32::YELLOW);
         }
     }
 
@@ -1048,22 +762,6 @@ impl App {
         }
     }
 
-    fn background_texture(&mut self, ctx: &egui::Context) -> egui::TextureHandle {
-        let name = TAB_FILES[self.tab];
-        let key = format!("{name}_normal");
-        let down_key = format!("{name}_down");
-        // Composite normal + down-state tab/profile rects into a cached texture per (tab,profile).
-        let cache_key = format!("comp_{}_{}", name, self.index);
-        if let Some(t) = self.textures.get(&cache_key) {
-            return t.clone();
-        }
-        let base = self.textures[&key].clone();
-        let down = self.textures[&down_key].clone();
-        // Rebuild composite on CPU from stored images is heavy; instead tint via second image draw in update.
-        let _ = (base, down);
-        self.textures[&key].clone()
-    }
-
     fn update_impl(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         // Poll background worker.
         if let Some(rx) = &self.rx {
@@ -1102,115 +800,7 @@ impl App {
             }
             if stop { self.recording = false; }
         }
-        egui::CentralPanel::default()
-            .frame(egui::Frame::none().fill(egui::Color32::BLACK))
-            .show(ctx, |ui| {
-                let name = TAB_FILES[self.tab];
-                let tex = self.textures[&format!("{name}_normal")].clone();
-                ui.painter().image(tex.id(), self.rect(0.0, 0.0, 1024.0, 737.0),
-                    egui::Rect::from_min_max(egui::Pos2::ZERO, egui::Pos2::new(1.0, 1.0)), egui::Color32::WHITE);
-                // Down-state overlays for active tab + profile (draw down image clipped to rects).
-                let down = self.textures[&format!("{name}_down")].clone();
-                let tab_x = TAB_X[self.tab];
-                ui.painter().image(down.id(), self.rect(tab_x - 66.0, 66.0, 140.0, 48.0),
-                    egui::Rect::from_min_max(
-                        egui::Pos2::new((tab_x - 66.0) / 1024.0, 66.0 / 737.0),
-                        egui::Pos2::new((tab_x + 74.0) / 1024.0, 114.0 / 737.0)), egui::Color32::WHITE);
-                let px = PROFILES_X[self.index];
-                ui.painter().image(down.id(), self.rect(px - 33.0, 620.0, 66.0, 70.0),
-                    egui::Rect::from_min_max(
-                        egui::Pos2::new((px - 33.0) / 1024.0, 620.0 / 737.0),
-                        egui::Pos2::new((px + 33.0) / 1024.0, 690.0 / 737.0)), egui::Color32::WHITE);
-                // Drag region (top strip, excluding caption buttons).
-                let drag = ui.interact(self.rect(0.0, 0.0, 930.0, 60.0), egui::Id::new("drag"), egui::Sense::drag());
-                if drag.drag_started() {
-                    ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
-                }
-                // Caption buttons: minimize / close (drawn glyphs over image).
-                self.label(ui, 955.0, 22.0, "—", egui::Color32::GRAY);
-                self.label(ui, 995.0, 22.0, "✕", egui::Color32::GRAY);
-                if ui.put(self.rect(938.0, 5.0, 35.0, 35.0), invisible_btn()).clicked() {
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
-                }
-                if ui.put(self.rect(977.0, 5.0, 38.0, 35.0), invisible_btn()).clicked() && !self.busy {
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-                }
-                for (i, x) in TAB_X.iter().enumerate() {
-                    self.label(ui, *x, 89.0, TABS[i], egui::Color32::WHITE);
-                    if ui.put(self.rect(x - 66.0, 66.0, 135.0, 46.0), invisible_btn()).clicked() && !self.busy {
-                        self.tab = i;
-                        self.open_menu = None;
-                        self.recording = false;
-                    }
-                }
-                for (i, x) in PROFILES_X.iter().enumerate() {
-                    if ui.put(self.rect(x - 32.0, 621.0, 65.0, 67.0), invisible_btn()).clicked() && !self.busy {
-                        if i != self.index {
-                            self.index = i;
-                            self.p = self.store.profiles[i].clone();
-                            self.stage = self.p["DPI_LEVEL"] as usize;
-                            self.notice = format!("Local profile {} · Apply to write to mouse", i + 1);
-                        }
-                    }
-                }
-                for (x, label) in [(465.0, "Import"), (516.0, "Export"), (564.0, "Reset"), (770.0, "Apply"), (920.0, "Cancel")] {
-                    let (w, y, h) = if x < 650.0 { (47.0, 646.0, 67.0) } else { (134.0, 646.0, 41.0) };
-                    let ty = if x < 650.0 { 704.0 } else { 668.0 };
-                    self.label(ui, x, ty, label, egui::Color32::WHITE);
-                    if ui.put(self.rect(x - w / 2.0, y, w, h), invisible_btn()).clicked() && !self.busy {
-                        match label {
-                            "Import" => self.import_profile(),
-                            "Export" => self.export_profile(),
-                            "Reset" => self.reset_profile(),
-                            "Apply" => self.start_apply(),
-                            _ => self.start_reload(),
-                        }
-                    }
-                }
-                let usb_text = if self.raw.is_some() { "USB connected" } else { "Reconnect" };
-                let usb_col = if self.raw.is_some() { egui::Color32::from_rgb(101, 235, 204) } else { egui::Color32::from_rgb(255, 186, 186) };
-                self.label(ui, 868.0, 166.0, usb_text, usb_col);
-                if ui.put(self.rect(800.0, 148.0, 130.0, 36.0), invisible_btn()).clicked() && !self.busy {
-                    self.start_reload();
-                }
-                self.label(ui, 962.0, 166.0, "English", egui::Color32::WHITE);
-                match self.tab {
-                    0 => self.draw_base(ui),
-                    1 => self.draw_macros(ui),
-                    2 => self.draw_advanced(ui),
-                    _ => self.draw_led(ui),
-                }
-                if !self.busy && !self.notice.is_empty() {
-                    self.label(ui, 510.0, 590.0, &self.notice, egui::Color32::from_rgb(255, 186, 186));
-                    if ui.put(self.rect(290.0, 575.0, 445.0, 32.0), invisible_btn()).clicked() && !self.busy {
-                        self.start_reload();
-                    }
-                }
-                if self.busy {
-                    // Modal loading overlay: dim the whole window, block input,
-                    // and show a centred popup with spinner + status text.
-                    let rect = ui.max_rect();
-                    ui.painter().rect_filled(rect, 0.0, egui::Color32::from_black_alpha(185));
-                    ui.interact(rect, egui::Id::new("busy_blocker"), egui::Sense::click());
-                    let text = if self.notice.is_empty() { "Working…".to_string() } else { self.notice.clone() };
-                    egui::Area::new(egui::Id::new("busy_popup"))
-                        .fixed_pos(rect.center() - egui::vec2(180.0, 42.0))
-                        .order(egui::Order::Foreground)
-                        .show(ctx, |ui| {
-                            egui::Frame::popup(ui.style())
-                                .fill(egui::Color32::from_rgb(24, 24, 28))
-                                .stroke(egui::Stroke::new(1.0, egui::Color32::from_rgb(140, 30, 30)))
-                                .show(ui, |ui| {
-                                    ui.set_min_width(360.0);
-                                    ui.horizontal(|ui| {
-                                        ui.add(egui::Spinner::new().size(26.0));
-                                        ui.label(egui::RichText::new(text).size(16.0));
-                                    });
-                                });
-                        });
-                }
-            });
-        self.draw_dialogs(ctx);
+        self.dashboard(ctx);
     }
 
     fn import_profile(&mut self) {
@@ -1268,7 +858,8 @@ impl App {
         if let Some((prefix, idx)) = self.color_for.clone() {
             let mut close = false;
             let mut apply = false;
-            egui::Window::new("Colour").collapsible(false).resizable(false).show(ctx, |ui| {
+            egui::Modal::new(egui::Id::new("colour")).show(ctx, |ui| {
+                ui.heading("Color");
                 egui::color_picker::color_picker_color32(ui, &mut self.color_val, egui::color_picker::Alpha::Opaque);
                 ui.horizontal(|ui| {
                     if ui.button("Apply").clicked() { apply = true; }
@@ -1287,7 +878,8 @@ impl App {
         if let Some(i) = self.shortcut_for {
             let mut close = false;
             let mut apply = false;
-            egui::Window::new("Shortcut").collapsible(false).resizable(false).show(ctx, |ui| {
+            egui::Modal::new(egui::Id::new("shortcut")).show(ctx, |ui| {
+                ui.heading("Shortcut");
                 for (b, name) in ["Ctrl", "Shift", "Alt", "Win"].iter().enumerate() {
                     ui.checkbox(&mut self.shortcut_mods[b], *name);
                 }
@@ -1497,28 +1089,6 @@ impl eframe::App for App {
 fn shortcut_vk(text: &str) -> Option<i32> {
     (0..=255).find(|&vk| vx9s_standalone::vk_to_hid(vk).is_some()
         && shortcut_name(vk as u8).eq_ignore_ascii_case(text.trim()))
-}
-
-struct Hit;
-impl egui::Widget for Hit {
-    fn ui(self, ui: &mut egui::Ui) -> egui::Response {
-        let resp = ui.allocate_exact_size(ui.available_size(), egui::Sense::click()).1;
-        if resp.hovered() {
-            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-            let pressed = resp.is_pointer_button_down_on();
-            let fill = if pressed { egui::Color32::from_white_alpha(52) } else { egui::Color32::from_white_alpha(24) };
-            let painter = ui.painter();
-            painter.rect_filled(resp.rect, 4.0, fill);
-            if !pressed {
-                painter.rect_stroke(resp.rect, 4.0, egui::Stroke::new(1.0, egui::Color32::from_rgba_unmultiplied(200, 60, 60, 160)), egui::StrokeKind::Inside);
-            }
-        }
-        resp
-    }
-}
-
-fn invisible_btn() -> Hit {
-    Hit
 }
 
 fn main() -> eframe::Result {
