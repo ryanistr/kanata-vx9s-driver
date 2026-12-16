@@ -369,15 +369,18 @@ impl App {
     }
 
     fn draw_advanced(&mut self, ui: &mut Ui) {
-        for (i,(title,key,lo,hi)) in [("Pointer sensitivity","DPI_SPEED",1,11),("Scroll speed","WHEEL_SPEED",1,11),("Double-click interval","FIRE_TIME",8,300)].into_iter().enumerate() {
+        // FIRE_TIME is stored in whole 8 ms units, truncated on write.
+        for (i,(title,key,step,stops)) in [("Pointer sensitivity","DPI_SPEED",1,11),("Scroll speed","WHEEL_SPEED",1,11),("Double-click interval","FIRE_TIME",8,37)].into_iter().enumerate() {
             let y=172.+i as f32*151.;
             panel(ui,rect(24.,y,360.,136.),title);
-            let value=self.p[key];
+            let index=self.p[key]/step;
+            let value=index*step;
             let unit=if i==2 {"ms"} else {"/ 11"};
             text(ui,272.,y+25.,&format!("{value} {unit}"),15.,SKY);
-            if let Some(v)=self.slider(ui,53.,y+70.,301.,value,lo,hi,false) {self.set_key(key,v);}
+            if let Some(v)=self.slider(ui,53.,y+70.,301.,index,1,stops,false) {self.set_key(key,v*step);}
             text(ui,49.,y+106.,if i==2 {"8 ms"} else {"Slow"},13.,MUTED);
-            text(ui,310.,y+106.,if i==2 {"300 ms"} else {"Fast"},13.,MUTED);
+            text(ui,310.,y+106.,if i==2 {"296 ms"} else {"Fast"},13.,MUTED);
+            if i==2 { text(ui,168.,y+106.,"8 ms steps",13.,MUTED); }
         }
         panel(ui,rect(400.,172.,600.,438.),"DPI stages");
         text(ui,429.,230.,"Select a stage to tune it. Toggle stages to include them in the DPI loop.",15.,MUTED);

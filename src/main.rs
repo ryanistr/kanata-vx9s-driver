@@ -519,25 +519,33 @@ impl App {
     }
 
     fn slider(&self, ui: &mut egui::Ui, x: f32, y: f32, w: f32, value: i32, lo: i32, hi: i32, inverted: bool) -> Option<i32> {
-        let rect = self.rect(x - 4.0, y - 12.0, w + 8.0, 24.0);
+        let rect = self.rect(x - 10.0, y - 15.0, w + 20.0, 30.0);
         let resp = ui.interact(rect, egui::Id::new(format!("slider{x}{y}")), egui::Sense::click_and_drag()).on_hover_cursor(egui::CursorIcon::PointingHand);
-        let frac = ((value - lo) as f32 / (hi - lo).max(1) as f32).clamp(0.0, 1.0);
-        let frac = if inverted { 1.0 - frac } else { frac };
-        let kx = x + w * frac;
+        // Use the same integer grid for hit testing, ticks and thumb placement.
+        let steps = (hi - lo).max(1);
+        let point = |i: i32| egui::pos2(x + w * i as f32 / steps as f32, y);
+        let nearest = ui.input(|i| i.pointer.interact_pos()).map(|pos| {
+            (((pos.x - x) / w).clamp(0., 1.) * steps as f32).round() as i32
+        });
+        let picked = nearest.filter(|_| resp.clicked() || resp.dragged());
+        let current = picked.unwrap_or_else(|| if inverted { hi - value } else { value - lo }).clamp(0, steps);
         let painter = ui.painter();
-        painter.line_segment([egui::Pos2::new(x, y), egui::Pos2::new(x + w, y)], egui::Stroke::new(2.0, egui::Color32::from_gray(120)));
-        painter.line_segment([egui::Pos2::new(x, y), egui::Pos2::new(kx, y)], egui::Stroke::new(2.0, horizon::SKY));
-        painter.circle_filled(egui::pos2(kx, y), if resp.hovered() { 9. } else { 7. }, horizon::SKY);
-        painter.circle_filled(egui::pos2(kx, y), 3., egui::Color32::WHITE);
-        if resp.clicked() || resp.dragged() {
-            if let Some(pos) = ui.ctx().input(|i| i.pointer.interact_pos()) {
-                let f = ((pos.x - x) / w).clamp(0.0, 1.0);
-                let f = if inverted { 1.0 - f } else { f };
-                let v = lo + (f * (hi - lo) as f32).round() as i32;
-                return Some(v.clamp(lo, hi));
+        painter.line_segment([point(0), point(steps)], egui::Stroke::new(2., egui::Color32::from_rgb(193, 206, 233)));
+        painter.line_segment([point(0), point(current)], egui::Stroke::new(2., horizon::SKY));
+        for i in 0..=steps {
+            let color = if i <= current { horizon::SKY } else { egui::Color32::from_rgb(120, 142, 186) };
+            if resp.hovered() && nearest == Some(i) && i != current {
+                painter.circle_filled(point(i), 5., horizon::SKY);
+            } else if steps > 24 {
+                let dy = egui::vec2(0., if i % 4 == 0 { 5. } else { 3. });
+                painter.line_segment([point(i) - dy, point(i) + dy], egui::Stroke::new(1.5, color));
+            } else {
+                painter.circle_filled(point(i), 3., color);
             }
         }
-        None
+        painter.circle_filled(point(current), 8., horizon::SKY);
+        painter.circle_filled(point(current), 3.5, egui::Color32::WHITE);
+        picked.map(|i| if inverted { hi - i } else { lo + i })
     }
 
     fn set_key(&mut self, key: &str, v: i32) {
