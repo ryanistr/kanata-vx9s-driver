@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <title>VX9S — Skyward</title>
+  <defs>
+    <linearGradient id="sky" x1=".2" y1=".1" x2=".6" y2="1">
+      <stop stop-color="#8deaff"/><stop offset=".46" stop-color="#398cff"/>
+      <stop offset="1" stop-color="#263bb6"/>
+    </linearGradient>
+    <linearGradient id="ice" x2=".2" y2="1">
+      <stop stop-color="#fff"/><stop offset=".55" stop-color="#dcf9ff"/>
+      <stop offset="1" stop-color="#7abaff"/>
+    </linearGradient>
+    <linearGradient id="gold" x2=".7" y2="1">
+      <stop stop-color="#fff4bb"/><stop offset=".42" stop-color="#ffc75a"/>
+      <stop offset=".7" stop-color="#fff3b9"/><stop offset="1" stop-color="#ec9829"/>
+    </linearGradient>
+  </defs>
+  <!-- The outer tips are the silhouette, with no backing tile. -->
+  <path fill="url(#sky)" d="M14 249Q33 142 135 115Q210 95 251 46Q245 111 199 141L230 132Q210 173 162 186L190 187Q167 219 106 220Q49 219 14 249Z"/>
+  <path fill="#182f9a" d="M14 249Q53 197 120 204Q157 206 190 187Q167 219 106 220Q49 219 14 249Z"/>
+  <path fill="url(#ice)" d="M14 249Q28 135 138 110Q219 90 251 46Q229 119 141 145Q55 169 14 249Z"/>
+  <path fill="#fff" d="M29 202Q55 132 138 110Q215 92 251 46Q212 108 133 125Q63 141 29 202Z"/>
+  <path fill="url(#ice)" d="M42 212Q78 162 149 152Q195 145 230 132Q197 165 138 174Q75 182 42 212Z"/>
+  <path fill="#96dfff" d="M55 211Q91 186 141 187L190 187Q158 199 118 198Q84 197 55 211Z"/>
+  <!-- A folded, open four-point halo. -->
+  <path fill="#a55d20" fill-rule="evenodd" d="M6 12L90 38L155 24L158 88L216 162L129 137L64 151L60 87ZM65 55L86 81L89 118L130 110L156 118L133 90L132 56L90 64Z"/>
+  <path fill="url(#gold)" fill-rule="evenodd" d="M6 7L90 33L155 19L158 83L216 157L129 132L64 146L60 82ZM65 50L86 76L89 113L130 105L156 113L133 85L132 51L90 59Z"/>
+  <path fill="#fff9de" d="M6 7L90 33L155 19L143 35L90 45ZM60 82L73 79L76 130L64 146ZM143 35L158 83L216 157L146 85Z"/>
+  <path fill="#cc7a21" d="M6 7L73 79L86 76L65 50ZM143 35L132 51L133 85L146 85ZM76 130L130 118L130 105L89 113Z"/>
+  <path fill="#ffe18d" d="M76 130L130 118L216 157L129 132L64 146Z"/>
+</svg>

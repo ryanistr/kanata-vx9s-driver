@@ -185,6 +185,7 @@ impl App {
             let page=self.tab as f32;
             let offset=if self.art.motion {ctx.animate_value_with_time(ui.id().with("page"),page,0.19)} else {page};
             ui.painter().rect_filled(rect(119.+246.*offset,148.,48.,3.),2.,SKY);
+            if self.tab!=3 { self.art.preview.suspend(); }
             match self.tab {
                 1 => self.draw_macros(ui),
                 2 => self.draw_advanced(ui),

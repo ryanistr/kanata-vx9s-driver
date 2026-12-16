@@ -7,6 +7,7 @@ use std::f32::consts::{PI, TAU};
 pub(super) struct Playback {
     mode: i32,
     phase: f32,
+    last_time: Option<f64>,
     paused: bool,
     source: usize,
     reacting: bool,
@@ -15,16 +16,36 @@ pub(super) struct Playback {
 
 impl Playback {
     pub(super) fn new(motion: bool) -> Self {
-        Self { mode: -1, phase: 0., paused: !motion, source: 0, reacting: false, hovered: None }
+        Self { mode: -1, phase: 0., last_time: None, paused: !motion, source: 0, reacting: false, hovered: None }
     }
 
     pub(super) fn trigger(&mut self, source: usize) {
         self.source = source;
+        self.last_time = None;
         self.reacting = true;
         self.phase = if self.paused { 0.35 } else { 0. };
     }
 
     pub(super) fn hovered(&self) -> Option<usize> { self.hovered }
+    pub(super) fn suspend(&mut self) { self.last_time=None; }
+}
+
+// Estimated seconds per visible breath, pass or flash. USB reports contain
+// a speed index, not measured periods. Keep timing separate from the shaders.
+fn period(mode: i32, speed: i32) -> f32 {
+    let nominal = match mode {
+        0 | 1 => 2.2,
+        3 => 2.8, // a full palette passes in one traversal
+        4 => 1.45,
+        5 => 1.15,
+        6 => 2.6,
+        7 => 1.95,
+        8 => 0.85,
+        10 => 1.3,
+        11 => 1.85,
+        _ => 1.,
+    };
+    nominal * [2.2, 1.65, 1.28, 1., 0.78, 0.60][speed.clamp(0,5) as usize]
 }
 
 // Label and physical button share a target. Leader lines stop on the shell;
@@ -91,12 +112,12 @@ struct Pattern {
 impl Pattern {
     fn sample(&self, position: f32) -> Color {
         let t=self.phase;
-        // The sampled arc runs left -> bottom -> right. Clockwise motion
-        // therefore moves toward decreasing positions, not increasing ones.
+        // Match the observed device order on the rear arc: direction 0
+        // travels left to right. Preserve Two way and Overwrite.
         let pos=if self.mirrored {
             (2.*position-1.).abs()
         } else { position };
-        let x=if self.direction==0 {1.-pos} else {pos};
+        let x=if self.direction==1 {1.-pos} else {pos};
         let reverse=self.direction==2 && t.rem_euclid(2.)>=1.;
         let wave=(t-if reverse {1.-x} else {x}).rem_euclid(1.);
         let pulse=0.12+0.88*(PI*t).sin().powi(2);
@@ -117,7 +138,7 @@ impl Pattern {
             // The saved breathing sample has 24[4]=e0 and 48[3]=3f:
             // zero-based mode 6, not 7 as the original note called it.
             6 => (spectrum(t*0.24),0.28+0.72*pulse),
-            7 => (spectrum(x-t*0.5),1.),
+            7 => (spectrum(x-t),1.),
             // Soften the flash and keep it confined to the LEDs.
             8 => (spectrum(t.floor()*0.19),0.16+0.84*(PI*t).sin().powi(4)),
             9 => (if !(0.1..=0.9).contains(&position) {Color::YELLOW}
@@ -170,6 +191,7 @@ impl App {
         let state=&mut self.art.preview;
         if state.mode!=selected {
             state.mode=selected;
+            state.suspend();
             state.phase=0.35;
             state.reacting=false;
         }
@@ -205,15 +227,18 @@ impl App {
             }
         }
         let dynamic=!matches!(mode,2|9|13);
+        let previous=state.last_time.take();
         if lighting && dynamic {
             if selected!=12 { text(ui,36.,594.,"Simulated lighting",15.,INK); }
             if button(ui,rect(225.,576.,146.,36.),if state.paused {"Play preview"} else {"Pause preview"},false) {
                 state.paused=!state.paused;
             }
             if !state.paused && !self.busy && ui.input(|i|i.focused) {
-                let dt=ui.input(|i|i.stable_dt).min(0.08);
-                let speed=if selected==12 {0.61} else {0.28+0.16*p["LED_CYCTIME"] as f32};
-                state.phase+=dt*speed;
+                let now=ui.input(|i|i.time);
+                state.last_time=Some(now);
+                let dt=(now-previous.unwrap_or(now)).max(0.) as f32;
+                let seconds=if selected==12 {1.64} else {period(mode,p["LED_CYCTIME"])};
+                state.phase+=dt/seconds;
                 if selected==12 && state.phase>=1. {
                     state.reacting=false;
                     mode=13;
@@ -233,7 +258,7 @@ impl App {
             mode,
             phase:if lighting {state.phase} else {0.35},
             brightness:if matches!(selected,2..=5) {1.-p["LED_BRIGHT"] as f32/6.} else {1.},
-            direction:if directional {p["LED_FEATURE_DIREC"]} else {0},
+            direction:if directional {p["LED_FEATURE_DIREC"]} else {1},
             mirrored:directional && selected!=10 && p["LED_FEATURE_SYMMETRY"]==1,
             dpi:draft_color("DPI",stage),
             palette,
