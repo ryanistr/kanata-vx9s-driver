@@ -134,29 +134,45 @@ fn same(a: &Blocks, b: &Blocks) -> bool {
 fn apply_direct(expected: Blocks, changes: &Profile,
                 macro_events: &vx9s_standalone::MacroMap) -> Result<Blocks> {
     let dev = open_mouse()?;
-    let original = snapshot(&dev)?;
-    if !same(&expected, &original) {
-        bail!("Device settings changed. Reload before applying.");
+    // Fast path: verify only key blocks against the cached snapshot instead of
+    // re-reading the whole device (two full snapshots took ~7 s).
+    let mut check_addrs: Vec<u16> = vec![8, 16, 24, 32, 40, 48, 56, 104, 110, 112, 120, 127, 352];
+    check_addrs.extend((160..224).step_by(8));
+    for a in &check_addrs {
+        if let Some(exp) = expected.get(a) {
+            if &read_block(&dev, *a)? != exp {
+                bail!("Device settings changed. Reload before applying.");
+            }
+        }
     }
-    let target = encode_with_macros(&original, changes, macro_events)?;
+    let target = encode_with_macros(&expected, changes, macro_events)?;
     let dirty: Blocks = target.iter()
-        .filter(|(a, b)| **b != original.get(a).copied().unwrap_or([0; 8]))
+        .filter(|(a, b)| **b != expected.get(a).copied().unwrap_or([0; 8]))
         .map(|(a, b)| (*a, *b)).collect();
     if dirty.is_empty() {
-        return Ok(original);
+        return Ok(expected);
     }
     let result = (|| -> Result<()> {
         commit(&dev, &dirty)?;
-        if !same(&snapshot(&dev)?, &target) {
-            bail!("Device readback mismatch");
+        // Read back only the blocks we wrote (plus the stream terminator).
+        let mut verify_addrs: Vec<u16> = dirty.keys().copied().collect();
+        let end = 1024 + target[&352][3] as u16;
+        if end % 8 == 0 && !verify_addrs.contains(&end) { verify_addrs.push(end); }
+        for a in verify_addrs {
+            let want = target.get(&a).copied().unwrap_or([0; 8]);
+            if read_block(&dev, a)? != want {
+                bail!("Device readback mismatch at {a}");
+            }
         }
         Ok(())
     })();
     if let Err(e) = result {
-        let rollback: Blocks = dirty.keys().filter_map(|a| original.get(a).map(|b| (*a, *b))).collect();
+        let rollback: Blocks = dirty.keys().filter_map(|a| expected.get(a).map(|b| (*a, *b))).collect();
         commit(&dev, &rollback)?;
-        if !same(&snapshot(&dev)?, &original) {
-            bail!("Restore failed; reapply the vendor profile");
+        for (a, want) in &rollback {
+            if &read_block(&dev, *a)? != want {
+                bail!("Restore failed; reapply the vendor profile");
+            }
         }
         return Err(e);
     }
@@ -537,7 +553,11 @@ impl App {
 
     fn dropdown(&mut self, ui: &mut egui::Ui, id: &str, x: f32, y: f32, w: f32, current: &str, items: &[String]) -> Option<usize> {
         let rect = self.rect(x, y, w, 34.0);
-        let resp = ui.put(rect, egui::Button::new(current).min_size(rect.size()));
+        let resp = ui.put(rect, egui::Button::new(egui::RichText::new(current).color(egui::Color32::WHITE))
+            .fill(egui::Color32::from_black_alpha(175))
+            .stroke(egui::Stroke::new(1.0, egui::Color32::from_rgb(120, 28, 28)))
+            .min_size(rect.size()));
+        resp.on_hover_cursor(egui::CursorIcon::PointingHand);
         let center = rect.right_center() - egui::vec2(11., 0.);
         ui.painter().add(egui::Shape::convex_polygon(
             vec![center + egui::vec2(-4., -2.), center + egui::vec2(4., -2.), center + egui::vec2(0., 3.)],
@@ -551,9 +571,15 @@ impl App {
                 .fixed_pos(egui::Pos2::new(x, y + 36.0))
                 .order(egui::Order::Foreground)
                 .show(ui.ctx(), |ui| {
-                    egui::Frame::popup(ui.style()).show(ui, |ui| {
+                    egui::Frame::popup(ui.style())
+                        .fill(egui::Color32::from_black_alpha(238))
+                        .stroke(egui::Stroke::new(1.0, egui::Color32::from_rgb(120, 28, 28)))
+                        .show(ui, |ui| {
                         for (j, item) in items.iter().enumerate() {
-                            if ui.button(item).clicked() {
+                            let b = egui::Button::new(egui::RichText::new(item).color(egui::Color32::WHITE))
+                                .fill(egui::Color32::from_black_alpha(110))
+                                .min_size(egui::vec2(190.0, 24.0));
+                            if ui.add(b).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                                 chosen = Some(j);
                             }
                         }
@@ -691,9 +717,11 @@ impl App {
 
     fn draw_led(&mut self, ui: &mut egui::Ui) {
         let mode = self.p["LED_TYPE"];
-        let items: Vec<String> = MODES.iter().map(|s| s.to_string()).collect();
+        // Button Response (12) and LED Off (13) first for quick access.
+        const LED_ORDER: [usize; 14] = [12, 13, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11];
+        let items: Vec<String> = LED_ORDER.iter().map(|&m| MODES[m].to_string()).collect();
         if let Some(j) = self.dropdown(ui, "ledmode", 655.0, 218.0, 174.0, MODES[mode as usize], &items) {
-            self.set_key("LED_TYPE", j as i32);
+            self.set_key("LED_TYPE", LED_ORDER[j] as i32);
         }
         // The skin contains static swatches, slider rails and radio outlines.
         ui.painter().rect_filled(self.rect(586., 263., 307., 264.), 0., egui::Color32::BLACK);
@@ -1139,14 +1167,34 @@ impl App {
                     2 => self.draw_advanced(ui),
                     _ => self.draw_led(ui),
                 }
-                if !self.notice.is_empty() {
+                if !self.busy && !self.notice.is_empty() {
                     self.label(ui, 510.0, 590.0, &self.notice, egui::Color32::from_rgb(255, 186, 186));
                     if ui.put(self.rect(290.0, 575.0, 445.0, 32.0), invisible_btn()).clicked() && !self.busy {
                         self.start_reload();
                     }
                 }
                 if self.busy {
-                    self.label(ui, 510.0, 610.0, "Working…", egui::Color32::YELLOW);
+                    // Modal loading overlay: dim the whole window, block input,
+                    // and show a centred popup with spinner + status text.
+                    let rect = ui.max_rect();
+                    ui.painter().rect_filled(rect, 0.0, egui::Color32::from_black_alpha(185));
+                    ui.interact(rect, egui::Id::new("busy_blocker"), egui::Sense::click());
+                    let text = if self.notice.is_empty() { "Working…".to_string() } else { self.notice.clone() };
+                    egui::Area::new(egui::Id::new("busy_popup"))
+                        .fixed_pos(rect.center() - egui::vec2(180.0, 42.0))
+                        .order(egui::Order::Foreground)
+                        .show(ctx, |ui| {
+                            egui::Frame::popup(ui.style())
+                                .fill(egui::Color32::from_rgb(24, 24, 28))
+                                .stroke(egui::Stroke::new(1.0, egui::Color32::from_rgb(140, 30, 30)))
+                                .show(ui, |ui| {
+                                    ui.set_min_width(360.0);
+                                    ui.horizontal(|ui| {
+                                        ui.add(egui::Spinner::new().size(26.0));
+                                        ui.label(egui::RichText::new(text).size(16.0));
+                                    });
+                                });
+                        });
                 }
             });
         self.draw_dialogs(ctx);
@@ -1441,7 +1489,9 @@ fn shortcut_vk(text: &str) -> Option<i32> {
 struct Hit;
 impl egui::Widget for Hit {
     fn ui(self, ui: &mut egui::Ui) -> egui::Response {
-        ui.allocate_exact_size(ui.available_size(), egui::Sense::click()).1
+        let resp = ui.allocate_exact_size(ui.available_size(), egui::Sense::click()).1;
+        if resp.hovered() { ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand); }
+        resp
     }
 }
 
