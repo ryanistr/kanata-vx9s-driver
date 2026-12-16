@@ -564,6 +564,7 @@ impl App {
                             } else if let Some(rec) = self.macros.get(self.macro_sel) {
                                 let events = rec_events(&rec.record);
                                 if bi == 1 {
+                                    if events.is_empty() { ui.weak("Record keys or insert an event to begin."); }
                                     for (ei, e) in events.iter().enumerate() {
                                         ui.horizontal(|ui| {
                                             let row = ui.add_sized([146., 24.], egui::SelectableLabel::new(self.event_row == Some(ei), describe_event(e)));
@@ -577,7 +578,9 @@ impl App {
                                         });
                                     }
                                 } else {
-                                    ui.strong("LED parameters");
+                                    if !events.iter().any(|e| e[1] == 249) {
+                                        ui.weak("LED steps appear here when you add a lighting event.");
+                                    }
                                     for (index, e) in events.iter().enumerate().filter(|(_, e)| e[1] == 249) {
                                         ui.label(format!("Event {} · LED mode {}", index+1, e[0].saturating_sub(12)));
                                         match Event::read(&rec.record, *e).and_then(|ev| LedProgram::parse(&ev.led)) {
@@ -610,7 +613,7 @@ impl App {
             }
         }
         // Buttons row
-        for (x, label) in [(136.0, "Record"), (376.0, "Insert Event"), (620.0, "New Macro")] {
+        for (x, label) in [(139.0, "New Macro"), (380.0, "Insert Event"), (621.0, "Record")] {
             if ui.put(self.rect(x - 95.0, 515.0, 190.0, 34.0), egui::Button::new(if self.recording && label == "Record" { "Stop recording" } else { label })).clicked() {
                 match label {
                     "Record" => { self.insert_for = None; self.recording = !self.recording; }
@@ -645,7 +648,7 @@ impl App {
         for (row, (op, title)) in [(Edit::Create, "New group"), (Edit::Rename, "Rename group"),
             (Edit::Delete, "Delete group"), (Edit::Reset, "Reset all groups"),
             (Edit::RenameMacro, "Rename macro")].into_iter().enumerate() {
-            if ui.put(self.rect(750., 411. + row as f32 * 30., 220., 25.), egui::Button::new(title)).clicked() && !self.busy {
+            if ui.put(self.rect(763., 422. + row as f32 * 34., 220., 29.), egui::Button::new(title)).clicked() && !self.busy {
                 self.recording = false;
                 self.insert_for = None;
                 let name = match op {
@@ -656,16 +659,16 @@ impl App {
                 self.group_dialog = Some((op, self.macro_sel, name));
             }
         }
-        if ui.put(self.rect(750.0, 321.0, 220.0, 25.0), egui::Button::new("Import group")).clicked() {
+        if ui.put(self.rect(763.0, 320.0, 220.0, 29.0), egui::Button::new("Import group")).clicked() {
             self.import_group();
         }
-        if ui.put(self.rect(750.0, 351.0, 130.0, 25.0), egui::Button::new("Export TXT")).clicked() {
+        if ui.put(self.rect(763.0, 354.0, 107.0, 29.0), egui::Button::new("Export TXT")).clicked() {
             self.export_group(true);
         }
-        if ui.put(self.rect(885.0, 351.0, 85.0, 25.0), egui::Button::new("Export DAT")).clicked() {
+        if ui.put(self.rect(876.0, 354.0, 107.0, 29.0), egui::Button::new("Export DAT")).clicked() {
             self.export_group(false);
         }
-        if self.event_row.is_some() && (edit || ui.put(self.rect(750.0, 381.0, 220.0, 25.0),
+        if self.event_row.is_some() && (edit || ui.put(self.rect(763.0, 388.0, 220.0, 29.0),
             egui::Button::new("Change Parameters")).clicked()) {
             self.open_event(true);
         }
@@ -912,7 +915,11 @@ impl App {
             let mut apply = false;
             let editing = self.event_position == 3;
             let title = if editing { "Change Parameters" } else { "Insert Event" };
-            egui::Window::new(title).collapsible(false).resizable(false).show(ctx, |ui| {
+            egui::Modal::new(egui::Id::new("event_editor")).show(ctx, |ui| {
+                ui.set_width(470.);
+                ui.spacing_mut().item_spacing.y = 7.;
+                ui.heading(title);
+                ui.separator();
                 if !editing && self.event_row.is_some() {
                     ui.horizontal(|ui| {
                         ui.radio_value(&mut self.event_position, 2, "Insert previous");
@@ -953,7 +960,7 @@ impl App {
                         ui.horizontal(|ui| {
                             for n in 0..3 { ui.radio_value(&mut self.event_action, 13 + n, format!("LED mode {}", n + 1)); }
                         });
-                        ui.label("Only LED mode 1 plays on the device; modes 2-3 are ignored by the mouse firmware (physically verified).");
+                        ui.label("Mode 1 played in device tests. Modes 2 and 3 had no visible effect.");
                         ui.horizontal(|ui| {
                             for (i, preset) in LED_PRESETS.iter().enumerate() {
                                 if ui.button(format!("Preset {}", i + 1)).clicked() {

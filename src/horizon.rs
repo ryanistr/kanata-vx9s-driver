@@ -4,9 +4,9 @@ use egui::{pos2, vec2, Align2, Color32 as Color, Context, FontId, Rect, Sense, S
 
 pub(super) const SKY: Color = Color::from_rgb(103, 223, 255);
 const BG: Color = Color::from_rgb(14, 20, 48);
-const PANEL: Color = Color::from_rgb(24, 35, 72);
-const FIELD: Color = Color::from_rgb(38, 54, 100);
-const EDGE: Color = Color::from_rgb(70, 93, 150);
+const PANEL: Color = Color::from_rgb(25, 34, 68);
+const FIELD: Color = Color::from_rgb(40, 52, 92);
+const EDGE: Color = Color::from_rgb(67, 85, 135);
 const MUTED: Color = Color::from_rgb(180, 199, 240);
 const WHITE: Color = Color::WHITE;
 const UV: Rect = Rect { min: pos2(0., 0.), max: pos2(1., 1.) };
@@ -27,6 +27,12 @@ impl Art {
         v.panel_fill = BG;
         v.extreme_bg_color = BG;
         v.window_stroke = Stroke::new(1., EDGE);
+        v.override_text_color = Some(Color::from_rgb(226, 237, 255));
+        v.window_corner_radius = egui::CornerRadius::same(14);
+        v.menu_corner_radius = egui::CornerRadius::same(10);
+        v.widgets.inactive.corner_radius = egui::CornerRadius::same(7);
+        v.widgets.hovered.corner_radius = egui::CornerRadius::same(7);
+        v.widgets.active.corner_radius = egui::CornerRadius::same(7);
         v.selection.bg_fill = Color::from_rgb(47, 89, 179);
         v.selection.stroke = Stroke::new(1., WHITE);
         v.widgets.inactive.weak_bg_fill = FIELD;
@@ -65,9 +71,43 @@ fn fitted(ui: &Ui, r: Rect, s: &str) {
 }
 
 fn panel(ui: &Ui, r: Rect, title: &str) {
-    ui.painter().rect_filled(r, 9., PANEL);
+    ui.painter().rect_filled(r.translate(vec2(0.,3.)),16.,Color::from_black_alpha(34));
+    ui.painter().rect_filled(r, 16., PANEL);
+    ui.painter().rect_stroke(r,16.,Stroke::new(1.,Color::from_white_alpha(21)),egui::StrokeKind::Inside);
     star(ui, r.left()+18., r.top()+24., 8., GOLD);
     text(ui, r.left()+31., r.top()+24., title, 15., WHITE);
+}
+
+fn tab_icon(ui: &Ui, index: usize, x: f32, color: Color) {
+    let p=ui.painter();
+    let stroke=Stroke::new(1.7,color);
+    let center=pos2(x,132.);
+    match index {
+        0 => {
+            p.rect_stroke(rect(x-7.,122.,14.,20.),7.,stroke,egui::StrokeKind::Middle);
+            p.line_segment([center-vec2(0.,6.),center-vec2(0.,2.)],stroke);
+        }
+        1 => {
+            for (i,h) in [3.,7.,10.,5.,8.].into_iter().enumerate() {
+                let dx=x-8.+i as f32*4.;
+                p.line_segment([pos2(dx,132.-h),pos2(dx,132.+h)],stroke);
+            }
+        }
+        2 => {
+            for (i,dx) in [-3.,5.,-1.].into_iter().enumerate() {
+                let y=125.+i as f32*7.;
+                p.line_segment([pos2(x-10.,y),pos2(x+10.,y)],stroke);
+                p.circle_filled(pos2(x+dx,y),2.8,color);
+            }
+        }
+        _ => {
+            p.circle_stroke(center,5.,stroke);
+            for i in 0..8 {
+                let dir=egui::Vec2::angled(i as f32*std::f32::consts::FRAC_PI_4);
+                p.line_segment([center+dir*8.,center+dir*11.],stroke);
+            }
+        }
+    }
 }
 
 fn star(ui: &Ui, x: f32, y: f32, size: f32, c: Color) {
@@ -117,9 +157,10 @@ fn button(ui: &Ui, r: Rect, s: &str, active: bool) -> bool {
         (_,_,true) => Color::from_rgb(48, 95, 209),
         _ => FIELD,
     };
-    ui.painter().rect_filled(r, 5., fill);
+    ui.painter().rect_filled(r, 10., fill);
+    ui.painter().rect_stroke(r,10.,Stroke::new(1.,Color::from_white_alpha(if active {55} else {16})),egui::StrokeKind::Inside);
     if resp.hovered() {
-        ui.painter().rect_stroke(r,5., Stroke::new(1., SKY),egui::StrokeKind::Inside);
+        ui.painter().rect_stroke(r,10., Stroke::new(1., SKY),egui::StrokeKind::Inside);
     }
     ui.painter().text(r.center(), Align2::CENTER_CENTER,s,FontId::proportional(15.),WHITE);
     resp.clicked()
@@ -129,7 +170,8 @@ fn switch(ui: &Ui, x: f32, y: f32, on: bool) -> bool {
     let r = rect(x,y-10.,36.,20.);
     let resp = hit(ui,r);
     ui.painter().rect_filled(r,10., if on { SKY } else { EDGE });
-    ui.painter().circle_filled(pos2(x+if on {26.} else {10.}, y), if resp.hovered() {8.5} else {7.},WHITE);
+    let progress=ui.ctx().animate_bool_with_time(resp.id.with("thumb"),on,0.14);
+    ui.painter().circle_filled(pos2(x+10.+16.*progress, y), if resp.hovered() {8.5} else {7.5},WHITE);
     resp.clicked()
 }
 
@@ -143,7 +185,7 @@ impl App {
         let crop = rect(512.-span,387.,span*2.,90.);
         p.with_clip_rect(crop).image(self.art.logo.id(),rect(272.,397.,480.,69.),UV,WHITE);
         for i in 0..40 {
-            let x = (i as f32*157. + t*28.)%1024.;
+            let x = 10.+(i as f32*157. + t*28.)%1004.;
             let y = 350. - (i as f32*83.+t*(28.+(i%7) as f32*5.))%340.;
             if i%4==0 { star(ui,x,y,5.+(t*4.+x).sin()*3.,GOLD); }
             else { p.line_segment([pos2(x,y),pos2(x+3.,y-2.)],Stroke::new(1.5, WHITE)); }
@@ -168,7 +210,7 @@ impl App {
                 self.boot = None;
             }
             ui.painter().image(self.art.ridge.id(),rect(0.,0.,1024.,108.),UV,WHITE);
-            crest(ui,520.,51.,0.74,ctx.input(|i|i.time as f32));
+            crest(ui,520.,54.,0.70,ctx.input(|i|i.time as f32));
             if ctx.input(|i|i.focused) {
                 ctx.request_repaint_after(std::time::Duration::from_millis(33));
             }
@@ -189,17 +231,24 @@ impl App {
                 self.start_reload();
             }
             ui.painter().circle_filled(pos2(761.,34.),3.,if connected {Color::from_rgb(91,232,185)} else {SKY});
+            let rail=rect(24.,106.,976.,52.);
+            ui.painter().rect_filled(rail,16.,PANEL);
+            ui.painter().rect_stroke(rail,16.,Stroke::new(1.,Color::from_white_alpha(22)),egui::StrokeKind::Inside);
+            let offset=ctx.animate_value_with_time(ui.id().with("page"),self.tab as f32,0.18);
+            let selected=rect(29.+offset*242.,111.,240.,42.);
+            ui.painter().rect_filled(selected,12.,Color::from_rgb(48,75,139));
+            ui.painter().rect_stroke(selected,12.,Stroke::new(1.,Color::from_rgb(92,148,213)),egui::StrokeKind::Inside);
             for (i,name) in ["Buttons","Macros","Advanced","Lighting"].iter().enumerate() {
-                let x = 24.+i as f32*246.;
-                let r = rect(x,110.,238.,44.);
+                let x = 29.+i as f32*242.;
+                let r = rect(x,111.,240.,42.);
                 let resp = hit(ui,r);
                 let active = i==self.tab;
-                ui.painter().rect_filled(r,5.,if active {Color::from_rgb(39,67,135)} else if resp.hovered() {FIELD} else {PANEL});
-                text(ui,x+18.,132.,&format!("0{}",i+1),13.,if active {SKY} else {MUTED});
-                text(ui,x+55.,132.,name,18.,if active || resp.hovered() {WHITE} else {MUTED});
-                if active || resp.hovered() {
-                    ui.painter().rect_filled(rect(x,152.,238.,2.),0.,SKY);
+                if resp.hovered() {
+                    ui.painter().rect_filled(r,12.,Color::from_white_alpha(14));
                 }
+                let icon_x=x+if i==2 {69.} else {77.};
+                tab_icon(ui,i,icon_x,if active {SKY} else {MUTED});
+                text(ui,icon_x+23.,132.,name,17.,if active || resp.hovered() {WHITE} else {MUTED});
                 if resp.clicked() {
                     self.tab=i;
                     self.open_menu=None;
@@ -214,10 +263,17 @@ impl App {
                     if self.tab==0 { self.assignments(ui,false); } else { self.draw_led(ui); }
                 }
             }
-            let message = if self.recording {"Recording keys · Esc to finish"} else {&self.notice};
+            let message = if self.recording {"Recording keys · Esc to finish"} else if self.notice.is_empty() {
+                match self.tab {
+                    0 => "Select a button action or scroll the list for shortcuts and macros.",
+                    1 => "Macro edits save locally. Assign a macro in Buttons, then apply it to the mouse.",
+                    2 => "Apply saves the selected DPI stage and pointer settings.",
+                    _ => "Choose a lighting pattern. Apply writes your changes to the mouse.",
+                }
+            } else {&self.notice};
             let status = rect(28.,616.,965.,32.);
             fitted(ui,status,message);
-            if !message.is_empty() { ui.interact(status,ui.id().with("status"),Sense::hover()).on_hover_text(message); }
+            if message.len()>105 { ui.interact(status,ui.id().with("status"),Sense::hover()).on_hover_text(message); }
             ui.painter().rect_filled(rect(0.,660.,1024.,77.),0.,PANEL);
             text(ui,25.,698.,"PROFILE",13.,MUTED);
             for i in 0..4 {
@@ -248,38 +304,46 @@ impl App {
 
     fn mouse(&self, ui: &Ui) {
         let r = rect(24.,172.,360.,438.);
-        ui.painter().image(self.art.device.id(),r,UV,WHITE);
+        egui::Image::new(&self.art.device).corner_radius(16).paint_at(ui,r);
         text(ui,42.,196.,"VX9S",15.,WHITE);
-        ui.painter().add(egui::Shape::ellipse_stroke(pos2(195.,229.),vec2(51.,10.),Stroke::new(3.,GOLD)));
+        let t=ui.input(|i| i.time as f32);
+        let center=pos2(195.,228.+(t*2.).sin()*3.);
+        ui.painter().add(egui::Shape::ellipse_stroke(center,vec2(51.,10.),Stroke::new(3.,GOLD)));
+        star(ui,center.x+51.*t.cos(),center.y+10.*t.sin(),7.,WHITE);
         let dpi = vx9s_standalone::DPI[self.p[&format!("DPI_SET{}",self.stage.min(5))] as usize];
         text(ui,269.,196.,&format!("{dpi} DPI"),14.,MUTED);
     }
 
     fn dropdown(&mut self, ui: &Ui, id: &str, r: Rect, current: &str, items: &[String]) -> Option<usize> {
-        let resp = hit(ui,r).on_hover_text(current);
+        let mut resp = hit(ui,r);
+        if current.len()>30 { resp=resp.on_hover_text(current); }
         let mut open = self.open_menu.as_deref()==Some(id);
         if resp.clicked() {
             open = !open;
             self.open_menu = open.then(|| id.to_owned());
         }
         let p = ui.painter();
-        p.rect_filled(r,5.,FIELD);
-        p.rect_stroke(r,5.,Stroke::new(1., if open || resp.hovered() {SKY} else {EDGE}),egui::StrokeKind::Inside);
+        p.rect_filled(r,10.,FIELD);
+        p.rect_stroke(r,10.,Stroke::new(1., if open || resp.hovered() {SKY} else {EDGE}),egui::StrokeKind::Inside);
         fitted(ui,rect(r.left()+13.,r.top(),r.width()-48.,r.height()),current);
         let a = r.right_center()-vec2(19.,0.);
         let dy = if open {-2.} else {2.};
         p.add(egui::Shape::line(vec![a+vec2(-5.,-dy),a+vec2(0.,dy),a+vec2(5.,-dy)],Stroke::new(2.,SKY)));
         if !open { return None; }
         let mut chosen=None;
-        let h = (items.len() as f32*30.).min(420.);
-        let y = if r.bottom()+h+18.<737. {r.bottom()+4.} else {(r.top()-h-18.).max(4.)};
+        let below=737.-r.bottom();
+        let down=below>=r.top() || below>=items.len() as f32*30.+20.;
+        let space=if down { below } else {r.top()};
+        let h = (items.len() as f32*30.).min(420.).min(((space-20.)/30.).floor()*30.);
+        let y = if down {r.bottom()+4.} else {r.top()-h-18.};
         let popup = egui::Area::new(egui::Id::new(("choices",id)))
-            .fixed_pos(pos2(r.left(),y)).movable(false).order(egui::Order::Foreground)
+            .default_size(vec2(r.width(),h+14.)).fixed_pos(pos2(r.left(),y)).movable(false).order(egui::Order::Foreground)
             .show(ui.ctx(),|ui| {
                 egui::Frame::popup(ui.style()).fill(PANEL).inner_margin(6).show(ui,|ui| {
                     ui.set_width(r.width()-14.);
                     ui.spacing_mut().item_spacing.y=0.;
-                    egui::ScrollArea::vertical().max_height(h).show(ui,|ui| {
+                    egui::ScrollArea::vertical().max_height(h).scroll_bar_visibility(
+                        egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded).show(ui,|ui| {
                         for (i,item) in items.iter().enumerate() {
                             let (row,click) = ui.allocate_exact_size(vec2(ui.available_width(),30.),Sense::click());
                             if click.hovered() || current==item {
@@ -287,7 +351,9 @@ impl App {
                             }
                             if current==item { ui.painter().rect_filled(rect(row.left(),row.top()+5.,3.,20.),1.,SKY); }
                             fitted(ui,row.shrink2(vec2(9.,0.)),item);
-                            if click.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(item).clicked() { chosen=Some(i); }
+                            let mut click=click.on_hover_cursor(egui::CursorIcon::PointingHand);
+                            if item.len()>30 {click=click.on_hover_text(item);}
+                            if click.clicked() { chosen=Some(i); }
                         }
                     });
                 });
@@ -312,6 +378,16 @@ impl App {
         }
         for (i,name) in BUTTONS.iter().enumerate() {
             let y = if lighting {268.+i as f32*59.} else {249.+i as f32*63.};
+            let highlight = match &self.open_menu {
+                Some(id) => id == &format!("K{i}") || id == &format!("LED_REACT_TYPE{i}"),
+                None => ui.rect_contains_pointer(rect(414.,y-23.,566.,46.)),
+            };
+            if highlight {
+                let (mx,my)=[(158.,314.),(239.,284.),(209.,321.),(229.,379.),(131.,398.),(147.,438.)][i];
+                let t=ui.input(|i|i.time as f32);
+                ui.painter().circle_stroke(pos2(mx,my),19.+2.*(t*5.).sin(),Stroke::new(2.,GOLD));
+                ui.painter().rect_filled(rect(410.,y-23.,4.,46.),2.,GOLD);
+            }
             let key=format!("K{i}");
             let code=self.p[&key];
             let mk=format!("MACRO{i}");
