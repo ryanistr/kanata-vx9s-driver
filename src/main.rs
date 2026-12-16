@@ -544,136 +544,6 @@ impl App {
         self.p.insert(key.to_string(), v);
     }
 
-    fn draw_macros(&mut self, ui: &mut egui::Ui) {
-        self.macro_panels(ui);
-        let items: Vec<String> = self.macros.iter().enumerate()
-            .map(|(_, m)| format!("{} / {}", m.group, macro_name(&m.record))).collect();
-        let mut chosen: Option<usize> = None;
-        let mut edit = false;
-        for (bi, bx) in [39.0f32, 280.0, 522.0].iter().enumerate() {
-            ui.scope_builder(egui::UiBuilder::new().id_salt(("macbox",bi))
-                .max_rect(self.rect(*bx, 222., 202., 282.)), |ui| {
-                    ui.set_clip_rect(ui.max_rect());
-                    egui::ScrollArea::vertical().max_height(282.).show(ui, |ui| {
-                            if bi == 0 {
-                                for (idx, text) in items.iter().enumerate() {
-                                    if ui.selectable_label(self.macro_sel == idx, text).clicked() {
-                                        chosen = Some(idx);
-                                    }
-                                }
-                            } else if let Some(rec) = self.macros.get(self.macro_sel) {
-                                let events = rec_events(&rec.record);
-                                if bi == 1 {
-                                    if events.is_empty() { ui.weak("Record keys or insert an event to begin."); }
-                                    for (ei, e) in events.iter().enumerate() {
-                                        ui.horizontal(|ui| {
-                                            let row = ui.add_sized([146., 24.], egui::SelectableLabel::new(self.event_row == Some(ei), describe_event(e)));
-                                            if self.insert_for.is_none() && (row.clicked() || row.double_clicked()) {
-                                                self.event_row = Some(ei);
-                                                edit = row.double_clicked();
-                                            }
-                                            if ui.small_button("Del").clicked() {
-                                                chosen = Some(usize::MAX - ei);
-                                            }
-                                        });
-                                    }
-                                } else {
-                                    if !events.iter().any(|e| e[1] == 249) {
-                                        ui.weak("LED steps appear here when you add a lighting event.");
-                                    }
-                                    for (index, e) in events.iter().enumerate().filter(|(_, e)| e[1] == 249) {
-                                        ui.label(format!("Event {} · LED mode {}", index+1, e[0].saturating_sub(12)));
-                                        match Event::read(&rec.record, *e).and_then(|ev| LedProgram::parse(&ev.led)) {
-                                            Ok(program) => for step in program.steps {
-                                                ui.label(step.description());
-                                            },
-                                            Err(_) => { ui.label("Invalid LED parameters"); }
-                                        }
-                                        ui.separator();
-                                    }
-                                }
-                            }
-                    });
-                });
-        }
-        if let Some(c) = chosen {
-            self.event_row = None;
-            self.insert_for = None;
-            self.recording = false;
-            if c >= usize::MAX - 1000 {
-                let ei = usize::MAX - c;
-                if let Some(rec) = self.macros.get_mut(self.macro_sel) {
-                    let mut evs = rec_events(&rec.record);
-                    if ei < evs.len() { evs.remove(ei); }
-                    rec_set_events(&mut rec.record, &evs);
-                }
-                self.save_macros();
-            } else if c < self.macros.len() {
-                self.macro_sel = c;
-            }
-        }
-        // Buttons row
-        for (x, label) in [(139.0, "New Macro"), (380.0, "Insert Event"), (621.0, "Record")] {
-            if ui.put(self.rect(x - 95.0, 515.0, 190.0, 34.0), egui::Button::new(if self.recording && label == "Record" { "Stop recording" } else { label })).clicked() {
-                match label {
-                    "Record" => { self.insert_for = None; self.recording = !self.recording; }
-                    "Insert Event" => { self.open_event(false); }
-                    _ => { self.insert_for = None; self.event_row = None; self.recording = false; self.new_macro(); }
-                }
-            }
-        }
-        // Playback mode (vendor-verified): record byte 60 = 0 specified,1 toggle,2 hold;
-        // byte 61 = specified repeat count.
-        if self.macro_sel < self.macros.len() {
-            let mut mode = self.macros[self.macro_sel].record[60] as i32;
-            let mut times = self.macros[self.macro_sel].record[61].max(1) as i32;
-            let mut dirty = false;
-            for (i, (code, text)) in [(2,"While held"),(1,"Toggle on click"),(0,"Repeat count")].into_iter().enumerate() {
-                if ui.put(self.rect(750., 215. + i as f32 * 30., 144., 26.), egui::RadioButton::new(mode == code,text)).clicked() {
-                    mode = code;
-                    dirty = true;
-                }
-            }
-            if mode == 0 && ui.put(self.rect(903.,275.,65.,26.),
-                egui::DragValue::new(&mut times).range(1..=255)).changed() {
-                dirty = true;
-            }
-            if dirty {
-                let rec = &mut self.macros[self.macro_sel].record;
-                rec[60] = mode as u8;
-                rec[61] = times as u8;
-                self.save_macros();
-            }
-        }
-        for (row, (op, title)) in [(Edit::Create, "New group"), (Edit::Rename, "Rename group"),
-            (Edit::Delete, "Delete group"), (Edit::Reset, "Reset all groups"),
-            (Edit::RenameMacro, "Rename macro")].into_iter().enumerate() {
-            if ui.put(self.rect(763., 422. + row as f32 * 34., 220., 29.), egui::Button::new(title)).clicked() && !self.busy {
-                self.recording = false;
-                self.insert_for = None;
-                let name = match op {
-                    Edit::Create => String::new(),
-                    Edit::RenameMacro => macro_name(&self.macros[self.macro_sel].record),
-                    _ => self.macros[self.macro_sel].group.clone(),
-                };
-                self.group_dialog = Some((op, self.macro_sel, name));
-            }
-        }
-        if ui.put(self.rect(763.0, 320.0, 220.0, 29.0), egui::Button::new("Import group")).clicked() {
-            self.import_group();
-        }
-        if ui.put(self.rect(763.0, 354.0, 107.0, 29.0), egui::Button::new("Export TXT")).clicked() {
-            self.export_group(true);
-        }
-        if ui.put(self.rect(876.0, 354.0, 107.0, 29.0), egui::Button::new("Export DAT")).clicked() {
-            self.export_group(false);
-        }
-        if self.event_row.is_some() && (edit || ui.put(self.rect(763.0, 388.0, 220.0, 29.0),
-            egui::Button::new("Change Parameters")).clicked()) {
-            self.open_event(true);
-        }
-    }
-
     fn open_event(&mut self, edit: bool) {
         self.recording = false;
         self.event_action = 0;
@@ -695,7 +565,7 @@ impl App {
                     self.led_params = LedProgram::parse(&event.led).expect("validated LED event");
                 }
             }
-            self.insert_key = e[1].to_string();
+            self.insert_key = format!("{:02}", e[1]);
             self.insert_delay = u16::from_le_bytes([e[6], e[7]]).to_string();
         }
         self.insert_for = Some(self.macro_sel);
@@ -775,7 +645,7 @@ impl App {
             }
         }
         if self.busy {
-            ctx.request_repaint_after(Duration::from_millis(16));
+            ctx.request_repaint();
         }
         // Recording: capture key events.
         if self.recording {
@@ -1008,8 +878,15 @@ impl App {
                     ui.radio_value(&mut self.event_action, 2, "Release");
                 });
                 ui.horizontal(|ui| {
-                    ui.label("Key (VK code, 240=Left,241=Right,242=Middle):");
-                    ui.text_edit_singleline(&mut self.insert_key);
+                    ui.label("Key or VK code");
+                    ui.add(egui::TextEdit::singleline(&mut self.insert_key).hint_text("A, Space, F1 or 65"));
+                });
+                ui.horizontal(|ui| {
+                    for (name, code) in [("Left click","240"), ("Right click","241"), ("Middle click","242")] {
+                        if ui.selectable_label(self.insert_key == code, name).clicked() {
+                            self.insert_key = code.into();
+                        }
+                    }
                 });
                     }
                 }
@@ -1018,15 +895,16 @@ impl App {
                     ui.text_edit_singleline(&mut self.insert_delay);
                 });
                 ui.horizontal(|ui| {
-                    let valid = self.event_action != DELAY_EDITOR || self.insert_delay.trim().parse::<u16>()
-                        .is_ok_and(|ms| (1..=10000).contains(&ms));
+                    let valid = (self.event_action > 2 || event_key(&self.insert_key).is_some())
+                        && self.insert_delay.trim().parse::<u16>().is_ok_and(|ms|
+                            self.event_action != DELAY_EDITOR || (1..=10000).contains(&ms));
                     if ui.add_enabled(valid, egui::Button::new(if editing { "Save" } else { "Insert" })).clicked() { apply = true; }
                     if ui.button("Cancel").clicked() { close = true; }
                 });
             });
             if apply {
-                let key = if self.event_action > 2 { Ok(0) } else { self.insert_key.trim().parse::<u8>() };
-                if let (Ok(code), Ok(delay)) = (key, self.insert_delay.trim().parse::<u16>()) {
+                let key = if self.event_action > 2 { Some(0) } else { event_key(&self.insert_key) };
+                if let (Some(code), Ok(delay)) = (key, self.insert_delay.trim().parse::<u16>()) {
                     if self.event_action <= 2 && !matches!(code, 240..=242) && vx9s_standalone::vk_to_hid(code.into()).is_none() {
                         self.notice = "Unsupported key code".into();
                         return;
@@ -1093,6 +971,14 @@ impl eframe::App for App {
     }
 }
 
+fn event_key(text: &str) -> Option<u8> {
+    let key = text.trim();
+    if key.len() == 1 && key.as_bytes()[0].is_ascii_digit() {
+        return Some(key.as_bytes()[0]);
+    }
+    key.parse().ok().or_else(|| shortcut_vk(key).map(|v| v as u8))
+}
+
 fn shortcut_vk(text: &str) -> Option<i32> {
     (0..=255).find(|&vk| vx9s_standalone::vk_to_hid(vk).is_some()
         && shortcut_name(vk as u8).eq_ignore_ascii_case(text.trim()))
@@ -1110,6 +996,7 @@ fn main() -> eframe::Result {
         egui::IconData { rgba: img.into_raw(), width: w, height: h }
     };
     let options = eframe::NativeOptions {
+        vsync: true,
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([1024.0, 737.0])
             .with_resizable(false)
