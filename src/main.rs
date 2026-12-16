@@ -557,7 +557,7 @@ impl App {
             .fill(egui::Color32::from_black_alpha(175))
             .stroke(egui::Stroke::new(1.0, egui::Color32::from_rgb(120, 28, 28)))
             .min_size(rect.size()));
-        resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+        let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
         let center = rect.right_center() - egui::vec2(11., 0.);
         ui.painter().add(egui::Shape::convex_polygon(
             vec![center + egui::vec2(-4., -2.), center + egui::vec2(4., -2.), center + egui::vec2(0., 3.)],
