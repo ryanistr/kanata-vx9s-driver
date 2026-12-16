@@ -48,7 +48,7 @@ fn guide(ui:&Ui, i:usize, active:bool) {
 }
 
 fn label_area(i:usize) -> Rect {
-    let y=[276.,276.,311.,349.,348.,392.][i];
+    let y=[276.,311.,276.,349.,348.,392.][i];
     rect(if matches!(i,0|4|5) {26.} else {296.},y-15.,76.,30.)
 }
 
