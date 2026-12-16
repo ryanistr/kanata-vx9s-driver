@@ -4,6 +4,8 @@ use egui::{pos2, vec2, Align2, Color32 as Color, Context, FontId, Rect, Sense, S
 
 #[path = "studio.rs"]
 mod studio;
+#[path = "preview.rs"]
+mod preview;
 
 pub(super) const SKY: Color = Color::from_rgb(35, 79, 197);
 const INK: Color = Color::from_rgb(19, 35, 76);
@@ -19,6 +21,9 @@ pub(super) struct Art {
     halo: TextureHandle,
     logo: TextureHandle,
     device: TextureHandle,
+    emitter: TextureHandle,
+    shadow: TextureHandle,
+    preview: preview::Playback,
     motion: bool,
 }
 
@@ -56,7 +61,10 @@ impl Art {
             mist: load_texture(ctx, "mist", include_bytes!("../assets/mist.jpg")),
             halo: load_texture(ctx, "halo", include_bytes!("../assets/halo.png")),
             logo: load_texture(ctx, "kanata", include_bytes!("../assets/signature.png")),
-            device: load_texture(ctx, "device", include_bytes!("../assets/precision.png")),
+            device: load_texture(ctx, "shell", include_bytes!("../assets/shell.png")),
+            emitter: load_texture(ctx, "emitter", include_bytes!("../assets/emitter.png")),
+            shadow: load_texture(ctx, "shadow", include_bytes!("../assets/shadow.png")),
+            preview: preview::Playback::new(motion),
             motion,
         }
     }
@@ -181,7 +189,7 @@ impl App {
                 1 => self.draw_macros(ui),
                 2 => self.draw_advanced(ui),
                 _ => {
-                    self.mouse(ui);
+                    self.preview_mouse(ui);
                     if self.tab==0 { self.assignments(ui,false); } else { self.draw_led(ui); }
                 }
             }
@@ -190,7 +198,8 @@ impl App {
                     0 => "Select a button action or scroll the list for shortcuts and macros.",
                     1 => "Macro edits save locally. Assign a macro in Buttons, then apply it to the mouse.",
                     2 => "Apply saves the selected DPI stage and pointer settings.",
-                    _ => "Choose a lighting pattern. Apply writes your changes to the mouse.",
+                    3 if self.p["LED_TYPE"]==12 => "Click a button on the mouse preview to try its effect. Apply saves it to the mouse.",
+                    _ => "Lighting is simulated here. Only Apply changes the mouse.",
                 }
             } else {&self.notice};
             let status = rect(28.,616.,965.,32.);
@@ -224,14 +233,6 @@ impl App {
             }
         });
         if !self.busy { self.draw_dialogs(ctx); }
-    }
-
-    fn mouse(&self, ui: &Ui) {
-        ui.painter().image(self.art.device.id(),rect(24.,172.,360.,438.),UV,Color::WHITE);
-        ui.painter().image(self.art.halo.id(),rect(235.,188.,74.,74.),UV,Color::WHITE);
-        let dpi=vx9s_standalone::DPI[self.p[&format!("DPI_SET{}",self.stage.min(5))] as usize];
-        text(ui,38.,196.,"VX9S",22.,INK);
-        text(ui,38.,224.,&format!("{dpi} DPI"),16.,INK);
     }
 
     fn dropdown(&mut self, ui: &Ui, id: &str, r: Rect, current: &str, items: &[String]) -> Option<usize> {
@@ -305,8 +306,7 @@ impl App {
             };
             let glow=ui.ctx().animate_bool(ui.id().with(("button-glow",i)),highlight);
             if glow>0. {
-                let (mx,my)=[(158.,314.),(239.,284.),(209.,321.),(229.,379.),(141.,386.),(157.,430.)][i];
-                let point=pos2(mx,my);
+                let point=preview::button_area(i).center();
                 for radius in [26.,19.,12.] {
                     ui.painter().circle_filled(point,radius,Color::from_rgba_unmultiplied(84,184,255,(glow*58.) as u8));
                 }
@@ -325,11 +325,17 @@ impl App {
             if lighting {
                 let en=format!("LED_REACT_EN{i}");
                 let enabled=self.p.get(&en).copied().unwrap_or(1)!=0;
-                if switch(ui,592.,y,enabled) { self.set_key(&en,(!enabled) as i32); }
+                if switch(ui,592.,y,enabled) {
+                    self.set_key(&en,(!enabled) as i32);
+                    self.art.preview.trigger(i);
+                }
             }
             let id=if lighting {&effect} else {&key};
             if let Some(n)=self.dropdown(ui,id,rect(649.,y-19.,328.,38.),&current,&items) {
-                if lighting { self.set_key(&effect,n as i32); }
+                if lighting {
+                    self.set_key(&effect,n as i32);
+                    self.art.preview.trigger(i);
+                }
                 else if n==6 {
                     self.shortcut_for=Some(i);
                     self.shortcut_key=if code>=4096 {shortcut_name(code as u8)} else {String::new()};
