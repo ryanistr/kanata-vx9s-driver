@@ -234,7 +234,9 @@ impl App {
                     if self.tab==0 { self.assignments(ui,false); } else { self.draw_led(ui); }
                 }
             }
-            let message = if self.recording {"Recording keys · Esc to finish"} else if self.notice.is_empty() {
+            let message = if self.recording {"Recording keys · Esc to finish"} else if !connected {
+                "Mouse not detected · Please plug in the VX9S mouse, then click Reconnect USB."
+            } else if self.notice.is_empty() {
                 match self.tab {
                     0 => "Click a mouse button or label to assign an action, then click Apply.",
                     1 => "Macro edits save locally. Assign a macro in Buttons, then apply it to the mouse.",

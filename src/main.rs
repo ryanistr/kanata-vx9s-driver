@@ -405,6 +405,7 @@ impl App {
                 self.notice = "Could not decode device settings · Click USB to retry".into();
             }
             Err(e) => {
+                self.raw = None;
                 self.notice = format!("{e} · Click USB to reconnect");
             }
         }
@@ -418,7 +419,7 @@ impl App {
 
     fn start_apply(&mut self) {
         let Some(raw) = self.raw.clone() else {
-            self.notice = "Connect one VX9S and click USB to reconnect.".into();
+            self.notice = "Mouse not detected · Please plug in the VX9S mouse, then click Reconnect USB.".into();
             return;
         };
         if let Err(e) = validate(&self.p) {
@@ -489,6 +490,7 @@ impl App {
                 self.notice = host_err.map(|e| format!("Device verified. {e}")).unwrap_or_else(|| "Verified by USB readback · Click USB to reload".into());
             }
             Err(e) => {
+                if e.contains("Connect one VX9S") { self.raw = None; }
                 self.notice = format!("{e} · Click USB to reload device settings");
             }
         }
