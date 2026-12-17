@@ -1,8 +1,9 @@
-// VX9S Standalone — native Windows GUI (eframe/egui) over the lib codec.
-#![cfg(windows)]
-#![windows_subsystem = "windows"]
+// VX9S Standalone — native desktop GUI (eframe/egui) over the lib codec.
+#![cfg(any(windows, target_os = "linux"))]
+#![cfg_attr(windows, windows_subsystem = "windows")]
 
 mod horizon;
+mod platform;
 
 use anyhow::{bail, Context, Result};
 use std::collections::BTreeMap;
@@ -25,7 +26,6 @@ const EXTENDED: &[(i32, &str)] = &[
     (33, "Copy"), (34, "Paste"), (35, "My Computer"), (36, "Undo"), (37, "Lock PC"),
     (38, "Close Window"), (39, "Select All"), (40, "Search"),
 ];
-const SPEEDS: [u32; 11] = [1, 2, 4, 6, 8, 10, 12, 14, 16, 18, 20];
 const SLOTS_HERE: [usize; 6] = [0, 2, 1, 5, 4, 3];
 fn key_label(v: i32) -> String {
     if v >= 4096 {
@@ -43,8 +43,7 @@ fn key_label(v: i32) -> String {
 }
 
 fn data_dir() -> PathBuf {
-    let base = std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."));
-    base.join("VX9S-Standalone")
+    platform::data_dir()
 }
 
 // ---------- HID transport ----------
@@ -184,30 +183,6 @@ fn apply_direct(expected: Blocks, changes: &Profile,
         return Err(e);
     }
     Ok(target)
-}
-
-// ---------- Windows settings ----------
-fn spi_get(code: u32) -> u32 {
-    let mut value: u32 = 0;
-    unsafe {
-        windows_sys::Win32::UI::WindowsAndMessaging::SystemParametersInfoW(
-            code, 0, &mut value as *mut u32 as *mut core::ffi::c_void, 0);
-    }
-    value
-}
-fn windows_settings() -> (i32, i32) {
-    let speed = spi_get(112);
-    let dpi = (1..=11).min_by_key(|i| (SPEEDS[(i - 1) as usize] as i32 - speed as i32).abs()).unwrap_or(6);
-    let wheel = spi_get(104).clamp(1, 11) as i32;
-    (dpi, wheel)
-}
-fn spi_set(code: u32, param: usize, value: usize) -> Result<()> {
-    let ok = unsafe {
-        windows_sys::Win32::UI::WindowsAndMessaging::SystemParametersInfoW(
-            code, param as u32, value as *mut core::ffi::c_void, 3)
-    };
-    if ok == 0 { bail!("Windows settings update failed"); }
-    Ok(())
 }
 
 // ---------- Macro DAT files ----------
@@ -414,9 +389,10 @@ impl App {
             Ok(raw) => {
                 let mut values = self.p.clone();
                 if decode(&raw, &mut values).is_ok() {
-                    let (dpi, wheel) = windows_settings();
-                    values.insert("DPI_SPEED".into(), dpi);
-                    values.insert("WHEEL_SPEED".into(), wheel);
+                    if let Some((dpi, wheel)) = platform::pointer_settings() {
+                        values.insert("DPI_SPEED".into(), dpi);
+                        values.insert("WHEEL_SPEED".into(), wheel);
+                    }
                     if validate(&values).is_ok() {
                         self.p = values;
                         self.store.profiles[self.index] = self.p.clone();
@@ -483,16 +459,16 @@ impl App {
         self.busy = false;
         match result {
             Ok(raw) => {
-                // Windows DPI/wheel settings for changed host keys.
+                // Pointer speed and scrolling follow the desktop where the OS exposes it.
                 let old = self.store.profiles[self.store.active].clone();
                 let mut host_err: Option<String> = None;
                 if old["DPI_SPEED"] != self.p["DPI_SPEED"] {
-                    if let Err(e) = spi_set(113, 0, SPEEDS[(self.p["DPI_SPEED"] - 1) as usize] as usize) {
+                    if let Err(e) = platform::set_pointer_speed(self.p["DPI_SPEED"]) {
                         host_err = Some(e.to_string());
                     }
                 }
                 if old["WHEEL_SPEED"] != self.p["WHEEL_SPEED"] {
-                    if let Err(e) = spi_set(105, self.p["WHEEL_SPEED"] as usize, 0) {
+                    if let Err(e) = platform::set_scroll_speed(self.p["WHEEL_SPEED"]) {
                         host_err = Some(e.to_string());
                     }
                 }
@@ -1074,23 +1050,24 @@ fn shortcut_vk(text: &str) -> Option<i32> {
 }
 
 fn main() -> eframe::Result {
-    unsafe {
-        let app_id: Vec<u16> = "VX9S.Standalone.Mouse\0".encode_utf16().collect();
-        windows_sys::Win32::UI::Shell::SetCurrentProcessExplicitAppUserModelID(app_id.as_ptr());
-    }
+    platform::init_process();
     let icon = {
         let img = image::load_from_memory(include_bytes!("../assets/vx9s.png"))
             .expect("vx9s.png").to_rgba8();
         let (w, h) = img.dimensions();
         egui::IconData { rgba: img.into_raw(), width: w, height: h }
     };
+    let mut viewport = egui::ViewportBuilder::default()
+        .with_inner_size([1024.0, 737.0])
+        .with_resizable(false)
+        .with_decorations(false)
+        .with_icon(icon);
+    if let Some(app_id) = platform::window_app_id() {
+        viewport = viewport.with_app_id(app_id);
+    }
     let options = eframe::NativeOptions {
         vsync: true,
-        viewport: egui::ViewportBuilder::default()
-            .with_inner_size([1024.0, 737.0])
-            .with_resizable(false)
-            .with_decorations(false)
-            .with_icon(icon),
+        viewport,
         ..Default::default()
     };
     eframe::run_native(

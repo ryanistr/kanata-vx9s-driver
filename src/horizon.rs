@@ -49,7 +49,7 @@ impl Art {
         v.widgets.hovered.weak_bg_fill = HOVER;
         v.widgets.active.weak_bg_fill = HOVER;
         ctx.set_visuals(v);
-        let motion = super::spi_get(windows_sys::Win32::UI::WindowsAndMessaging::SPI_GETCLIENTAREAANIMATION) != 0;
+        let motion = crate::platform::motion_enabled();
         ctx.style_mut(|s| {
             s.animation_time = if motion {0.14} else {0.};
             s.spacing.button_padding = vec2(9., 5.);
@@ -225,7 +225,7 @@ impl App {
             let page=self.tab as f32;
             let offset=if self.art.motion {ctx.animate_value_with_time(ui.id().with("page"),page,0.19)} else {page};
             ui.painter().rect_filled(rect(119.+246.*offset,148.,48.,3.),2.,SKY);
-            if self.tab!=3 { self.art.preview.suspend(); }
+            if !matches!(self.tab,0|3) { self.art.preview.suspend(); }
             match self.tab {
                 1 => self.draw_macros(ui),
                 2 => self.draw_advanced(ui),
@@ -238,6 +238,7 @@ impl App {
                 match self.tab {
                     0 => "Click a mouse button or label to assign an action, then click Apply.",
                     1 => "Macro edits save locally. Assign a macro in Buttons, then apply it to the mouse.",
+                    2 if !crate::platform::POINTER_SETTINGS => "Apply saves the selected DPI stage and double-click interval to the mouse.",
                     2 => "Apply saves the selected DPI stage and pointer settings.",
                     3 if self.p["LED_TYPE"]==12 => "Click a button or label on the mouse to preview its effect.",
                     _ => "Lighting is simulated. Click Apply to save the effect to your mouse.",
@@ -300,31 +301,45 @@ impl App {
         p.add(egui::Shape::line(vec![a+vec2(-5.,-dy),a+vec2(0.,dy),a+vec2(5.,-dy)],Stroke::new(2.,SKY)));
         if !open { return None; }
         let mut chosen=None;
-        let below=737.-r.bottom();
-        let down=below>=r.top() || below>=items.len() as f32*30.+20.;
-        let space=if down { below } else {r.top()};
-        let h = (items.len() as f32*30.).min(420.).min(((space-20.)/30.).floor()*30.);
-        let y = if down {r.bottom()+4.} else {r.top()-h-18.};
+        const ROW: f32 = 30.;
+        const MARGIN: f32 = 6.;
+        const GAP: f32 = 4.;
+        let view=ui.ctx().screen_rect();
+        let content_h=items.len() as f32*ROW;
+        let below=view.bottom()-r.bottom()-GAP-MARGIN;
+        let above=r.top()-view.top()-GAP-MARGIN;
+        // Prefer the side that shows every option without scrolling.
+        let down=content_h<=below || (content_h>above && below>=above);
+        let space=if down { below } else { above };
+        let full=content_h<=space;
+        let visible_h=if full { content_h } else {(space/ROW).floor().max(1.)*ROW };
+        let h=visible_h;
+        let outer_h=h+2.*MARGIN;
+        let y=if down { r.bottom()+GAP } else { r.top()-outer_h-GAP };
         let popup = egui::Area::new(egui::Id::new(("choices",id)))
-            .default_size(vec2(r.width(),h+14.)).fixed_pos(pos2(r.left(),y)).movable(false).order(egui::Order::Foreground)
+            .default_size(vec2(r.width(),outer_h)).fixed_pos(pos2(r.left(),y)).movable(false).order(egui::Order::Foreground)
             .show(ui.ctx(),|ui| {
-                egui::Frame::popup(ui.style()).fill(PANEL).inner_margin(6).show(ui,|ui| {
+                egui::Frame::popup(ui.style()).fill(PANEL).inner_margin(MARGIN as i8).show(ui,|ui| {
                     ui.set_width(r.width()-14.);
                     ui.spacing_mut().item_spacing.y=0.;
-                    egui::ScrollArea::vertical().max_height(h).scroll_bar_visibility(
-                        egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded).show(ui,|ui| {
+                    let rows=|ui:&mut Ui,chosen:&mut Option<usize>| {
                         for (i,item) in items.iter().enumerate() {
-                            let (row,click) = ui.allocate_exact_size(vec2(ui.available_width(),30.),Sense::click());
+                            let (row,click) = ui.allocate_exact_size(vec2(ui.available_width(),ROW),Sense::click());
                             if click.hovered() || current==item {
                                 ui.painter().rect_filled(row,4.,if click.hovered() { HOVER } else { FIELD });
                             }
-
                             fitted(ui,row.shrink2(vec2(9.,0.)),item);
                             let mut click=click.on_hover_cursor(egui::CursorIcon::PointingHand);
                             if item.len()>30 {click=click.on_hover_text(item);}
-                            if click.clicked() { chosen=Some(i); }
+                            if click.clicked() { *chosen=Some(i); }
                         }
-                    });
+                    };
+                    if full {
+                        rows(ui,&mut chosen);
+                    } else {
+                        egui::ScrollArea::vertical().max_height(visible_h).scroll_bar_visibility(
+                            egui::scroll_area::ScrollBarVisibility::AlwaysVisible).show(ui,|ui| rows(ui,&mut chosen));
+                    }
                 });
             });
         let preview_click=self.tab==0 && self.art.preview.hovered().is_some();
@@ -420,6 +435,11 @@ impl App {
         for (i,(title,key,step,stops)) in [("Pointer sensitivity","DPI_SPEED",1,11),("Scroll speed","WHEEL_SPEED",1,11),("Double-click interval","FIRE_TIME",8,37)].into_iter().enumerate() {
             let y=172.+i as f32*151.;
             panel(ui,rect(24.,y,360.,136.),title);
+            if i<2 && !crate::platform::POINTER_SETTINGS {
+                text(ui,49.,y+62.,"Set by your desktop's mouse settings.",15.,MUTED);
+                text(ui,49.,y+88.,"DPI stages below are stored on the mouse.",14.,MUTED);
+                continue;
+            }
             let index=self.p[key]/step;
             let value=index*step;
             let unit=if i==2 {"ms"} else {"/ 11"};

@@ -1,0 +1,5 @@
+# Fantech Kanata S VX9S: grant the logged-in user access to its HID interfaces.
+# Install: sudo cp 99-kanata.rules /etc/udev/rules.d/
+#          sudo udevadm control --reload-rules && sudo udevadm trigger
+# Reconnect the mouse after installing the rule.
+SUBSYSTEM=="hidraw", ATTRS{idVendor}=="30fa", ATTRS{idProduct}=="1040", MODE="0666"

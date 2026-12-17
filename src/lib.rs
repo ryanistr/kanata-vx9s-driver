@@ -301,7 +301,7 @@ pub fn validate(p: &Profile) -> Result<()> {
     ensure!(p.keys().all(|k| schema.contains_key(k))
         && schema.keys().all(|k| k.starts_with("LED_REACT_") || p.contains_key(k)),
         "Invalid profile fields");
-    ensure!(in_range(p, "DPI_SPEED", 1, 11) && in_range(p, "WHEEL_SPEED", 1, 11), "Windows speed");
+    ensure!(in_range(p, "DPI_SPEED", 1, 11) && in_range(p, "WHEEL_SPEED", 1, 11), "Pointer or scroll speed out of range");
     ensure!(in_range(p, "FIRE_TIME", 8, 300), "FIRE_TIME");
     ensure!(in_range(p, "DPI_LEVEL", 0, 5), "DPI_LEVEL");
     ensure!(in_range(p, "LED_TYPE", 0, 13), "LED_TYPE");
