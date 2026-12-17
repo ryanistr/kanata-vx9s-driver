@@ -30,8 +30,8 @@ An independent desktop app for the **Fantech Kanata S VX9S** gaming mouse. Remap
 
 | Platform | Status |
 | --- | --- |
-| Windows x64 | Supported. Single portable app. |
-| Linux x64 | Supported. Wayland and X11 verified. |
+| Windows x64 | Supported. |
+| Linux x64 | Supported. |
 | macOS | Not planned. |
 
 ## Getting Started and Installation
@@ -52,9 +52,7 @@ curl -fsSL https://raw.githubusercontent.com/ryanistr/kanata-vx9s-driver/main/pa
 
 The command downloads the latest Linux build, checks it against its checksum, installs Kanata with its launcher icon and adds the rule that lets your user access the mouse. Reconnect the mouse when it finishes, then open Kanata from your app launcher or taskbar.
 
-To install by hand, download the Linux archive from the [Releases page](https://github.com/ryanistr/kanata-vx9s-driver/releases), extract it and run the included installer. Linux needs a Wayland or X11 desktop session, a working graphics driver and an installed desktop portal for file dialogs.
-
-The Linux package is tested on Ubuntu 22.04, Ubuntu 24.04 and Debian 12. The binary needs GLIBC 2.35 or newer (`libc6`), `libudev1` and a desktop session with a software or hardware OpenGL renderer.
+To install by hand, download the Linux archive from the [Releases page](https://github.com/ryanistr/kanata-vx9s-driver/releases), extract it and run the included installer.
 
 ## Using the App
 
@@ -141,4 +139,6 @@ Kanata is released under the [MIT License](LICENSE).
 - Banner: [Amane Kanata](https://hololive.hololivepro.com/en/talents/amane-kanata/), [official portrait](https://hololive.hololivepro.com/wp-content/uploads/2024/07/Amane-Kanata_pr-img_01.png) cropped for the banner. Illustrator: **Oshioshio**. © COVER Corporation.
 - Mouse previews: adapted from Fantech's [white, black and pink VX9S product images](https://fantechworld.com/products/kanata-s-vx9s).
 
-The portrait, product imagery and trademarks belong to their respective owners and are outside the software license. This is an independent community project, unaffiliated with Fantech or COVER Corporation.
+The portrait, product imagery and trademarks belong to their respective owners and are outside the software license.
+
+**Disclaimer:** Kanata is an unofficial, open-source app. It is not related to or affiliated with COVER Corporation (Amane Kanata) or Fantech.
