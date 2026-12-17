@@ -31,4 +31,4 @@ At minimum speed, the reported DPI fade-out takes 10 s; Cycle Breathing and Neon
 - [x] Recheck Windows and Linux CI builds and update the README platform table and Linux instructions to match the artifacts.
 - [x] Recheck backups and restore, and packaged builds on clean systems (save a copy, restore previous save, restore a full backup, previous-save rotation and atomic writes rechecked on Linux; packaged builds rechecked in clean containers).
 - [x] Get explicit owner approval for public repository visibility.
-- [ ] Push a version tag to publish the first release (owner approved); tag-triggered GitHub Actions workflow builds and publishes Linux and Windows assets.
+- [x] Push a version tag to publish the first release (owner approved); tag-triggered GitHub Actions workflow builds and publishes Linux and Windows assets. Published [v0.1.0](https://github.com/ryanistr/kanata-vx9s-driver/releases/tag/v0.1.0).
