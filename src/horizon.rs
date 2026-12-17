@@ -1,5 +1,6 @@
 use super::{key_label, load_texture, macro_name, shortcut_name, App, EXTENDED, MODES, NAMES};
 use super::display_channel;
+use crate::icons::{Icon, Icons};
 use egui::{pos2, vec2, Align2, Color32 as Color, Context, FontId, Rect, Sense, Stroke, TextureHandle, Ui};
 
 #[path = "studio.rs"]
@@ -8,11 +9,11 @@ mod studio;
 mod preview;
 
 pub(super) const SKY: Color = Color::from_rgb(35, 79, 197);
-const INK: Color = Color::from_rgb(19, 35, 76);
-const MUTED: Color = Color::from_rgb(63, 79, 116);
-const PANEL: Color = Color::from_rgb(249, 251, 255);
-const FIELD: Color = Color::from_rgb(229, 237, 252);
-const HOVER: Color = Color::from_rgb(207, 224, 255);
+pub(super) const INK: Color = Color::from_rgb(19, 35, 76);
+pub(super) const MUTED: Color = Color::from_rgb(63, 79, 116);
+pub(super) const PANEL: Color = Color::from_rgb(249, 251, 255);
+pub(super) const FIELD: Color = Color::from_rgb(229, 237, 252);
+pub(super) const HOVER: Color = Color::from_rgb(207, 224, 255);
 const UV: Rect = Rect { min: pos2(0., 0.), max: pos2(1., 1.) };
 const BUTTONS: [&str; 6] = ["Left button", "Right button", "Scroll wheel", "DPI button", "Forward", "Back"];
 
@@ -23,6 +24,7 @@ pub(super) struct Art {
     shells: [(TextureHandle,TextureHandle);3],
     shell_index: usize,
     shadow: TextureHandle,
+    pub(super) icons: Icons,
     preview: preview::Playback,
     motion: bool,
 }
@@ -71,6 +73,7 @@ impl Art {
             ],
             shell_index: preview::saved_shell(),
             shadow: load_texture(ctx, "shadow", include_bytes!("../assets/shadow.png")),
+            icons: Icons::new(ctx),
             preview: preview::Playback::new(motion),
             motion,
         }
@@ -112,48 +115,6 @@ pub(super) fn dialog_heading(ui: &mut Ui, title: &str) {
     ui.add_space(8.);
 }
 
-// Equal, full-width rows make related choices read as one group.
-pub(super) fn dialog_option(ui: &mut Ui, label: &str, enabled: bool) -> bool {
-    ui.add_enabled(enabled, egui::Button::new(label)
-        .min_size(vec2(ui.available_width(),42.))).clicked()
-}
-
-// Fixed label column keeps every control in a dialog on one left edge.
-pub(super) fn dialog_row<R>(ui: &mut Ui, label: &str, add: impl FnOnce(&mut Ui) -> R) -> R {
-    ui.horizontal_top(|ui| {
-        ui.allocate_ui_with_layout(vec2(92., 28.), egui::Layout::left_to_right(egui::Align::Center), |ui| {
-            // Keep the column at its full width even when the label is short.
-            ui.set_min_width(92.);
-            ui.label(egui::RichText::new(label).size(13.).color(MUTED));
-        });
-        add(ui)
-    }).inner
-}
-
-// Segmented choice for one-of-a-few options; returns true when the value changed.
-pub(super) fn dialog_segments<T: Copy + PartialEq>(ui: &mut Ui, value: &mut T, options: &[(T, &str)]) -> bool {
-    let mut changed = false;
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 4.;
-        for (option, label) in options {
-            if ui.selectable_label(*value == *option, egui::RichText::new(*label).size(13.)).clicked() {
-                *value = *option;
-                changed = true;
-            }
-        }
-    });
-    changed
-}
-
-pub(super) fn dialog_caption(ui: &mut Ui, text: &str) {
-    let _ = ui.label(egui::RichText::new(text).size(12.).color(MUTED));
-}
-
-// Supporting line aligned with the control column, not with the row label.
-pub(super) fn dialog_note(ui: &mut Ui, text: &str) {
-    dialog_row(ui, "", |ui| dialog_caption(ui, text));
-}
-
 // Primary action at the trailing edge; destructive confirmation stays neutral.
 pub(super) fn dialog_actions(ui: &mut Ui, label: &str, enabled: bool, prominent: bool) -> (bool,bool) {
     ui.add_space(16.);
@@ -169,6 +130,90 @@ pub(super) fn dialog_actions(ui: &mut Ui, label: &str, enabled: bool, prominent:
             .frame(false).min_size(vec2(96.,38.))).clicked();
         (apply,cancel)
     }).inner
+}
+
+// ---------- icon controls shared by the dialogs ----------
+
+/// Top-level tab: icon above a short label.
+pub(super) fn icon_tab(ui: &mut Ui, icons: &Icons, icon: Icon, label: &str, selected: bool, size: egui::Vec2) -> bool {
+    let (r, resp) = ui.allocate_exact_size(size, Sense::click());
+    let hover = ui.ctx().animate_bool(resp.id.with("tab"), resp.hovered());
+    let p = ui.painter();
+    if selected {
+        p.rect_filled(r, 12., SKY);
+    } else if hover > 0. {
+        p.rect_filled(r, 12., Color::from_rgba_unmultiplied(75,119,236,(30.*hover) as u8));
+    }
+    let fg = if selected { Color::WHITE } else if resp.hovered() { SKY } else { INK };
+    icons.paint(ui, Rect::from_center_size(r.center()-vec2(0.,9.), vec2(20.,20.)), icon, fg);
+    p.text(r.center()+vec2(0.,14.), Align2::CENTER_CENTER, label, FontId::proportional(12.5), fg);
+    resp.clicked()
+}
+
+/// Rounded pill with an icon and a label. `width` forces a size for equal rows.
+pub(super) fn icon_chip(ui: &mut Ui, icons: &Icons, icon: Icon, label: &str, selected: bool, width: Option<f32>) -> bool {
+    let galley = ui.painter().layout_no_wrap(label.to_owned(), FontId::proportional(13.5), INK);
+    let w = width.unwrap_or(14. + 16. + 6. + galley.size().x + 14.);
+    let (r, resp) = ui.allocate_exact_size(vec2(w, 32.), Sense::click());
+    let fill = if selected { SKY } else if resp.hovered() { HOVER } else { FIELD };
+    let fg = if selected { Color::WHITE } else { INK };
+    ui.painter().rect_filled(r, 10., fill);
+    let group = 16. + 6. + galley.size().x;
+    let x = r.center().x - group / 2.;
+    icons.paint(ui, Rect::from_min_size(pos2(x, r.center().y-8.), vec2(16.,16.)), icon, fg);
+    let g = ui.painter().layout_no_wrap(label.to_owned(), FontId::proportional(13.5), fg);
+    ui.painter().galley(pos2(x+22., r.center().y-g.size().y/2.), g, fg);
+    resp.clicked()
+}
+
+/// Text-only pill. `width` forces a size for equal rows.
+pub(super) fn text_chip(ui: &mut Ui, label: &str, selected: bool, width: Option<f32>) -> bool {
+    let galley = ui.painter().layout_no_wrap(label.to_owned(), FontId::proportional(13.5), INK);
+    let w = width.unwrap_or(galley.size().x + 28.);
+    let (r, resp) = ui.allocate_exact_size(vec2(w, 30.), Sense::click());
+    let fill = if selected { SKY } else if resp.hovered() { HOVER } else { FIELD };
+    let fg = if selected { Color::WHITE } else { INK };
+    ui.painter().rect_filled(r, 9., fill);
+    let g = ui.painter().layout_no_wrap(label.to_owned(), FontId::proportional(13.5), fg);
+    ui.painter().galley(r.center()-g.size()/2., g, fg);
+    resp.clicked()
+}
+
+/// Full-width row for exclusive choices or menu entries.
+pub(super) fn icon_option(ui: &mut Ui, icons: &Icons, icon: Icon, label: &str, selected: bool, enabled: bool) -> bool {
+    let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 42.), Sense::click());
+    let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+    let fill = if selected { SKY } else if enabled && resp.hovered() { HOVER } else { FIELD };
+    let fg = if selected { Color::WHITE } else if enabled { INK } else { MUTED.gamma_multiply(0.55) };
+    ui.painter().rect_filled(r, 12., fill);
+    icons.paint(ui, Rect::from_min_size(pos2(r.left()+14., r.center().y-10.), vec2(20.,20.)), icon, fg);
+    ui.painter().text(pos2(r.left()+46., r.center().y), Align2::LEFT_CENTER, label, FontId::proportional(15.), fg);
+    enabled && resp.clicked()
+}
+
+/// Subtle inline action with an icon, used for adding a row.
+pub(super) fn icon_button(ui: &mut Ui, icons: &Icons, icon: Icon, label: &str) -> bool {
+    let galley = ui.painter().layout_no_wrap(label.to_owned(), FontId::proportional(14.), INK);
+    let (r, resp) = ui.allocate_exact_size(vec2(14. + 16. + 6. + galley.size().x + 14., 30.), Sense::click());
+    if resp.hovered() { ui.painter().rect_filled(r, 9., HOVER); }
+    let fg = if resp.hovered() { SKY } else { INK };
+    let x = r.left() + 14.;
+    icons.paint(ui, Rect::from_min_size(pos2(x, r.center().y-8.), vec2(16.,16.)), icon, fg);
+    ui.painter().text(pos2(x+22., r.center().y), Align2::LEFT_CENTER, label, FontId::proportional(14.), fg);
+    resp.clicked()
+}
+
+/// Square icon-only button, used for removing a row.
+pub(super) fn icon_square(ui: &mut Ui, icons: &Icons, icon: Icon, enabled: bool, size: f32) -> bool {
+    let (r, resp) = ui.allocate_exact_size(vec2(size, size), Sense::click());
+    if enabled && resp.hovered() { ui.painter().rect_filled(r, 8., HOVER); }
+    let fg = if !enabled { MUTED.gamma_multiply(0.45) } else if resp.hovered() { SKY } else { MUTED };
+    icons.paint(ui, Rect::from_center_size(r.center(), vec2(16.,16.)), icon, fg);
+    enabled && resp.clicked()
+}
+
+pub(super) fn caption(ui: &mut Ui, s: &str) {
+    ui.label(egui::RichText::new(s).size(12.5).color(MUTED));
 }
 
 fn hit(ui: &Ui, r: Rect) -> egui::Response {
@@ -245,7 +290,7 @@ impl App {
             if button(ui,rect(744.,19.,155.,36.),if connected {"USB connected"} else {"Reconnect USB"},false) {
                 self.start_reload();
             }
-            for (i,name) in ["Buttons","Macros","Advanced","Lighting"].iter().enumerate() {
+            for (i,(name,icon)) in [("Buttons",Icon::Mouse),("Macros",Icon::Key),("Advanced",Icon::Dpi),("Lighting",Icon::Led)].iter().enumerate() {
                 let x=24.+i as f32*246.;
                 let r=rect(x,99.,238.,51.);
                 let resp=hit(ui,r);
@@ -255,8 +300,12 @@ impl App {
                     self.recording=false;
                 }
                 let active=i==self.tab;
-                ui.painter().text(r.center(),Align2::CENTER_CENTER,name,FontId::proportional(19.),
-                    if active || resp.hovered() {SKY} else {INK});
+                let fg = if active || resp.hovered() {SKY} else {INK};
+                let galley = ui.painter().layout_no_wrap(name.to_string(), FontId::proportional(19.), fg);
+                let group = 22. + 9. + galley.size().x;
+                let x0 = r.center().x - group/2.;
+                self.art.icons.paint(ui, Rect::from_min_size(pos2(x0, r.center().y-11.), vec2(22.,22.)), *icon, fg);
+                ui.painter().galley(pos2(x0+31., r.center().y-galley.size().y/2.), galley, fg);
             }
             let page=self.tab as f32;
             let offset=if self.art.motion {ctx.animate_value_with_time(ui.id().with("page"),page,0.19)} else {page};
@@ -321,7 +370,8 @@ impl App {
         if !self.busy { self.draw_dialogs(ctx); }
     }
 
-    fn dropdown(&mut self, ui: &Ui, id: &str, r: Rect, current: &str, items: &[String]) -> Option<usize> {
+    fn dropdown(&mut self, ui: &Ui, id: &str, r: Rect, current: &str, items: &[String], icons: &[Icon]) -> Option<usize> {
+        let icon_set = self.art.icons.clone();
         let mut resp = hit(ui,r);
         if current.len()>30 { resp=resp.on_hover_text(current); }
         let mut open = self.open_menu.as_deref()==Some(id);
@@ -366,7 +416,13 @@ impl App {
                             if click.hovered() || current==item {
                                 ui.painter().rect_filled(row,4.,if click.hovered() { HOVER } else { FIELD });
                             }
-                            fitted(ui,row.shrink2(vec2(9.,0.)),item);
+                            let icon = icons.get(i).copied();
+                            if let Some(icon) = icon {
+                                icon_set.paint(ui, Rect::from_min_size(pos2(row.left()+9., row.center().y-8.), vec2(16.,16.)),
+                                    icon, if current==item { SKY } else if click.hovered() { SKY } else { INK });
+                            }
+                            fitted(ui,Rect::from_min_max(pos2(row.left()+if icon.is_some() {35.} else {9.}, row.top()),
+                                pos2(row.right()-9., row.bottom())),item);
                             let mut click=click.on_hover_cursor(egui::CursorIcon::PointingHand);
                             if item.len()>30 {click=click.on_hover_text(item);}
                             if click.clicked() { *chosen=Some(i); }
@@ -432,7 +488,7 @@ impl App {
                 }
             }
             let id=if lighting {&effect} else {&key};
-            if let Some(n)=self.dropdown(ui,id,rect(649.,y-19.,328.,38.),&current,&items) {
+            if let Some(n)=self.dropdown(ui,id,rect(649.,y-19.,328.,38.),&current,&items,&[]) {
                 if lighting {
                     self.set_key(&effect,n as i32);
                     self.art.preview.trigger(i);
@@ -512,7 +568,7 @@ impl App {
         const ORDER: [usize;14]=[12,13,0,1,2,3,4,5,6,7,8,9,10,11];
         let mode=self.p["LED_TYPE"] as usize;
         let items=ORDER.map(|i|MODES[i].to_owned());
-        if let Some(i)=self.dropdown(ui,"mode",rect(649.,186.,328.,38.),MODES[mode],&items) {
+        if let Some(i)=self.dropdown(ui,"mode",rect(649.,186.,328.,38.),MODES[mode],&items,&[]) {
             self.set_key("LED_TYPE",ORDER[i] as i32);
         }
         if mode==12 { self.assignments(ui,true); return; }
@@ -550,7 +606,7 @@ impl App {
             let k="LED_FEATURE_DIREC";
             text(ui,425.,y,"Direction",16.,INK);
             let current=dirs[..count].get(self.p[k] as usize).map(String::as_str).unwrap_or("Select direction");
-            if let Some(i)=self.dropdown(ui,k,rect(594.,y-19.,383.,38.),current,&dirs[..count]) {self.set_key(k,i as i32);}
+            if let Some(i)=self.dropdown(ui,k,rect(594.,y-19.,383.,38.),current,&dirs[..count],&[]) {self.set_key(k,i as i32);}
         }
     }
 

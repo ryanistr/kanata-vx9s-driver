@@ -1,5 +1,6 @@
 use super::{button, fitted, panel, rect, text, FIELD, HOVER, INK, MUTED, SKY};
-use crate::{describe_event, macro_name, rec_events, rec_set_events, App, Edit, Event, LedProgram};
+use crate::{describe_event, event_icon, macro_name, rec_events, rec_set_events, App, Edit, Event, LedProgram};
+use crate::icons::Icon;
 use egui::{vec2, ScrollArea, Sense, Ui, UiBuilder};
 
 impl App {
@@ -34,7 +35,9 @@ impl App {
         }
         let manage=["Rename macro","New group","Rename group","Import group (DAT)",
             "Export group (TXT)","Export group (DAT)","Delete group…","Reset all groups…"].map(String::from);
-        if let Some(i)=self.dropdown(ui,"library_actions",rect(41.,551.,248.,39.),"Manage library",&manage) {
+        let manage_icons=[Icon::Pencil,Icon::FolderPlus,Icon::Folder,Icon::Import,
+            Icon::Text,Icon::Database,Icon::Trash,Icon::Undo];
+        if let Some(i)=self.dropdown(ui,"library_actions",rect(41.,551.,248.,39.),"Manage library",&manage,&manage_icons) {
             self.recording=false;
             match i {
                 3 => self.import_group(),
@@ -83,7 +86,7 @@ impl App {
         }
         text(ui,347.,564.,"Playback",17.,INK);
         let modes=["Repeat a set number of times","Press to start or stop","Repeat while held"].map(String::from);
-        let next=self.dropdown(ui,"playback",rect(450.,545.,326.,38.),&modes[mode],&modes);
+        let next=self.dropdown(ui,"playback",rect(450.,545.,326.,38.),&modes[mode],&modes,&[]);
         let mut changed=false;
         if mode==0 {
             changed=ui.put(rect(797.,545.,75.,38.),egui::DragValue::new(&mut count).range(1..=255)).changed();
@@ -109,6 +112,8 @@ impl App {
                         ui.painter().rect_filled(r,8.,if self.event_row==Some(i) {HOVER} else {FIELD});
                     }
                     text(ui,r.left()+12.,r.center().y,&(i+1).to_string(),14.,MUTED);
+                    self.art.icons.paint(ui, rect(r.left()+34.,r.center().y-8.,16.,16.), event_icon(e),
+                        if self.event_row==Some(i) {SKY} else {MUTED});
                     fitted(ui,rect(r.left()+60.,r.top(),r.width()-76.,r.height()),&describe_event(e));
                     if resp.clicked() || resp.double_clicked() {
                         self.event_row=Some(i);
