@@ -9,7 +9,7 @@ An independent desktop driver for the **Fantech Kanata S VX9S** gaming mouse, wr
 | Platform | Status |
 | --- | --- |
 | Windows x64 | Working development build · single executable |
-| Linux | Planned |
+| Linux x64 | Verified on Wayland hardware · X11 build supported · single archive |
 | macOS | Not planned |
 
 ## Set up your mouse
@@ -35,6 +35,27 @@ Choose **+ New**, start **Record**, then press **Esc** to stop. Select a step to
 Choose which of the six stages the DPI button cycles through. Set each stage to a supported value between **200 and 7,200 DPI** and give it a color. The dots on each slider show exactly where it will snap.
 
 ![Advanced settings with six color-coded DPI stages and stepped controls](docs/images/advanced.png)
+
+## Linux
+
+The Linux x64 release archive contains `vx9s-standalone`, `99-kanata.rules`, `kanata-vx9s.desktop` and `kanata-vx9s.png`.
+
+Extract the archive and install the launcher assets for the Wayland taskbar icon, then reopen Kanata:
+
+```sh
+sudo install -Dm755 vx9s-standalone /usr/local/bin/vx9s-standalone
+sudo install -Dm644 kanata-vx9s.png /usr/local/share/icons/hicolor/256x256/apps/kanata-vx9s.png
+sudo install -Dm644 kanata-vx9s.desktop /usr/local/share/applications/kanata-vx9s.desktop
+```
+
+Install the udev rule so your user can open the mouse, then reconnect it:
+
+```sh
+sudo install -Dm644 99-kanata.rules /etc/udev/rules.d/99-kanata.rules
+sudo udevadm control --reload-rules && sudo udevadm trigger
+```
+
+Profiles live in `$XDG_CONFIG_HOME/vx9s-standalone`, falling back to `~/.config/vx9s-standalone`. The app uses Wayland or X11 automatically and needs a working Vulkan or OpenGL driver, `libudev`, and an `xdg-desktop-portal` backend for file dialogs. Pointer sensitivity and scroll speed are controlled by your desktop's mouse settings; the DPI stages and double-click interval are stored on the mouse and work as on Windows.
 
 ### Try lighting before applying
 

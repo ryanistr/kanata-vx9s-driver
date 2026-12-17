@@ -2,17 +2,24 @@
 
 ## Linux desktop port
 
-The Ubuntu job currently tests the shared Rust library. Start with a read-only Linux desktop build; enable hardware writes after verifying the transport on a real VX9S.
+The Linux x64 build is packaged in CI and has been verified with a VX9S on Wayland, including USB access, profiles, lighting preview and host controls.
 
-- [ ] Move the Windows-specific startup, motion preference, profile location and host mouse settings behind platform-specific functions. Preserve the current Windows data directory.
-- [ ] Enable Linux GUI dependencies in `Cargo.toml` and build the desktop binary on GitHub Actions. Test both Wayland and X11, including window dragging, scaling, file dialogs and the taskbar icon.
-- [ ] Store Linux profiles under `$XDG_CONFIG_HOME` with a `~/.config` fallback. Test atomic saves, restart, JSON profiles and DAT macro transfer between platforms.
-- [ ] Select a Linux HID backend and document a device-scoped `udev` rule for unprivileged access. Verify interface and usage selection, reconnects, permission errors and multiple-device handling.
-- [ ] Use desktop settings for pointer speed and scrolling where supported. Clearly explain unavailable controls rather than displaying sliders that do nothing.
-- [ ] Compare read-only snapshots across Windows and Linux. With permission, test one reversible change at a time, verify readback and restore the original snapshot. Include buttons, DPI, lighting and macros.
-- [ ] Package a Linux build in CI, check its runtime dependencies on a clean machine and document supported distributions and USB permissions.
+- [x] Move the Windows-specific startup, motion preference, profile location and host mouse settings behind platform-specific functions. Preserve the current Windows data directory.
+- [x] Enable Linux GUI dependencies in `Cargo.toml` and build the desktop binary on GitHub Actions.
+- [x] Verify Wayland on hardware, including window dragging, scaling, file dialogs and the taskbar icon.
+- [ ] Verify the X11 session path on hardware.
+- [x] Store Linux profiles under `$XDG_CONFIG_HOME` with a `~/.config` fallback and verify profile persistence across restarts.
+- [ ] Test DAT macro transfer between Windows and Linux.
+- [x] Select a Linux HID backend and document a device-scoped `udev` rule; verify interface and usage selection on hardware.
+- [ ] Verify reconnects, permission errors and multiple-device handling on Linux.
+- [x] Use desktop settings for pointer speed and scrolling where supported. Clearly explain unavailable controls rather than displaying sliders that do nothing.
+- [ ] Compare read-only snapshots across Windows and Linux, and verify a reversible hardware change with readback and restore for buttons, DPI, lighting and macros.
+- [x] Package the Linux build in CI and document runtime dependencies and USB permissions.
+- [ ] Check the packaged Linux archive on a clean machine and document tested distributions.
 
 ## Preview and hardware checks
+
+At minimum speed, the reported DPI fade-out takes 10 s; Cycle Breathing and Neon change color every 10 s; Enraptured moves every 1 s; Flowing Water completes one center-to-sides-center tide in 3 s with symmetry on and a slow side fill with quick return with symmetry off; Two way alternates clockwise and counterclockwise; Overwrite alternates left-to-right and right-to-left color sweeps with symmetry off and spreads from the center with symmetry on; Mono Water changes color every 1 s, growing from the center with symmetry on and sliding side to side with symmetry off; Comet Streak plays for 1 s then stays off for 1 s; Flicker alternates sides and center with a new color every 0.5 s (1 s full cycle); Ripple fades sides for 1 s, center for 1 s, stays fully lit for 1 s and changes color every 10 s, with each zone returning on a fast ease-out glow. The DPI fade-in and faster stops are estimates. Verify the exact color sequence for Flicker and Enraptured.
 
 - [ ] Measure actual LED periods at all six speed levels per adjustable effect. Record mode, direction, symmetry and measured seconds per pass. Replace estimates in `src/preview.rs` only where supported by observations.
 - [ ] Compare clockwise, counterclockwise, mirrored and two-way travel on hardware. Check one-shot response duration for each of the four button effects.
@@ -20,6 +27,8 @@ The Ubuntu job currently tests the shared Rust library. Start with a read-only L
 
 ## Before publication
 
-- [ ] Review the banner, screenshot data, artwork credits and redistribution terms. Check tracked history for private data and obsolete third-party assets before changing visibility.
-- [ ] Recheck Windows and Linux builds, backups and restore on clean systems. Update the README platform table and download instructions to match the actual artifacts.
-- [ ] Get explicit owner approval for repository visibility and separately for the first release. No release is scheduled.
+- [x] Review the banner, screenshot data, artwork credits and redistribution terms, and check tracked history for private data and obsolete third-party assets.
+- [x] Recheck Windows and Linux CI builds and update the README platform table and Linux instructions to match the artifacts.
+- [ ] Recheck backups and restore, and packaged builds on clean systems.
+- [x] Get explicit owner approval for public repository visibility.
+- [ ] Publish the first Linux release (owner approved); no release has been published yet.
