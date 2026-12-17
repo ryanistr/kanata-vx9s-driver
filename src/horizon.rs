@@ -118,6 +118,42 @@ pub(super) fn dialog_option(ui: &mut Ui, label: &str, enabled: bool) -> bool {
         .min_size(vec2(ui.available_width(),42.))).clicked()
 }
 
+// Fixed label column keeps every control in a dialog on one left edge.
+pub(super) fn dialog_row<R>(ui: &mut Ui, label: &str, add: impl FnOnce(&mut Ui) -> R) -> R {
+    ui.horizontal_top(|ui| {
+        ui.allocate_ui_with_layout(vec2(92., 28.), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+            // Keep the column at its full width even when the label is short.
+            ui.set_min_width(92.);
+            ui.label(egui::RichText::new(label).size(13.).color(MUTED));
+        });
+        add(ui)
+    }).inner
+}
+
+// Segmented choice for one-of-a-few options; returns true when the value changed.
+pub(super) fn dialog_segments<T: Copy + PartialEq>(ui: &mut Ui, value: &mut T, options: &[(T, &str)]) -> bool {
+    let mut changed = false;
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 4.;
+        for (option, label) in options {
+            if ui.selectable_label(*value == *option, egui::RichText::new(*label).size(13.)).clicked() {
+                *value = *option;
+                changed = true;
+            }
+        }
+    });
+    changed
+}
+
+pub(super) fn dialog_caption(ui: &mut Ui, text: &str) {
+    let _ = ui.label(egui::RichText::new(text).size(12.).color(MUTED));
+}
+
+// Supporting line aligned with the control column, not with the row label.
+pub(super) fn dialog_note(ui: &mut Ui, text: &str) {
+    dialog_row(ui, "", |ui| dialog_caption(ui, text));
+}
+
 // Primary action at the trailing edge; destructive confirmation stays neutral.
 pub(super) fn dialog_actions(ui: &mut Ui, label: &str, enabled: bool, prominent: bool) -> (bool,bool) {
     ui.add_space(16.);
