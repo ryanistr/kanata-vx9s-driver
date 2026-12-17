@@ -40,7 +40,7 @@ jobs:
           name: Kanata-Windows-x64
           path: dist/Kanata.exe
   linux:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
       - uses: Swatinem/rust-cache@v2
