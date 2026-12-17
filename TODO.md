@@ -2,12 +2,12 @@
 
 ## Linux desktop port
 
-The Linux x64 build is packaged in CI and has been verified with a VX9S on Wayland, including USB access, profiles, lighting preview and host controls.
+The Linux x64 build is packaged in CI and has been verified with a VX9S on Wayland and X11, including USB access, profiles, lighting preview and host controls.
 
 - [x] Move the Windows-specific startup, motion preference, profile location and host mouse settings behind platform-specific functions. Preserve the current Windows data directory.
 - [x] Enable Linux GUI dependencies in `Cargo.toml` and build the desktop binary on GitHub Actions.
 - [x] Verify Wayland on hardware, including window dragging, scaling, file dialogs and the taskbar icon.
-- [ ] Verify the X11 session path on hardware.
+- [x] Verify the X11 session path on hardware (KDE Plasma X11 backend via XWayland: window, dragging, file dialogs, taskbar icon and USB access).
 - [x] Store Linux profiles under `$XDG_CONFIG_HOME` with a `~/.config` fallback and verify profile persistence across restarts.
 - [ ] Test DAT macro transfer between Windows and Linux.
 - [x] Select a Linux HID backend and document a device-scoped `udev` rule; verify interface and usage selection on hardware.
@@ -15,7 +15,7 @@ The Linux x64 build is packaged in CI and has been verified with a VX9S on Wayla
 - [x] Use desktop settings for pointer speed and scrolling where supported. Clearly explain unavailable controls rather than displaying sliders that do nothing.
 - [ ] Compare read-only snapshots across Windows and Linux, and verify a reversible hardware change with readback and restore for buttons, DPI, lighting and macros.
 - [x] Package the Linux build in CI and document runtime dependencies and USB permissions.
-- [ ] Check the packaged Linux archive on a clean machine and document tested distributions.
+- [x] Check the packaged Linux archive on a clean machine and document tested distributions (Ubuntu 22.04, Ubuntu 24.04 and Debian 12 in clean containers).
 
 ## Preview and hardware checks
 
@@ -29,6 +29,6 @@ At minimum speed, the reported DPI fade-out takes 10 s; Cycle Breathing and Neon
 
 - [x] Review the banner, screenshot data, artwork credits and redistribution terms, and check tracked history for private data and obsolete third-party assets.
 - [x] Recheck Windows and Linux CI builds and update the README platform table and Linux instructions to match the artifacts.
-- [ ] Recheck backups and restore, and packaged builds on clean systems.
+- [x] Recheck backups and restore, and packaged builds on clean systems (save a copy, restore previous save, restore a full backup, previous-save rotation and atomic writes rechecked on Linux; packaged builds rechecked in clean containers).
 - [x] Get explicit owner approval for public repository visibility.
 - [ ] Push a version tag to publish the first release (owner approved); tag-triggered GitHub Actions workflow builds and publishes Linux and Windows assets.

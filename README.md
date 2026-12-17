@@ -31,7 +31,7 @@ An independent desktop app for the **Fantech Kanata S VX9S** gaming mouse. Remap
 | Platform | Status |
 | --- | --- |
 | Windows x64 | Supported. Single portable app. |
-| Linux x64 | Supported. Wayland verified and X11 supported. |
+| Linux x64 | Supported. Wayland and X11 verified. |
 | macOS | Not planned. |
 
 ## Getting Started and Installation
@@ -53,6 +53,8 @@ curl -fsSL https://raw.githubusercontent.com/ryanistr/kanata-vx9s-driver/main/pa
 The command downloads the latest Linux build, checks it against its checksum, installs Kanata with its launcher icon and adds the rule that lets your user access the mouse. Reconnect the mouse when it finishes, then open Kanata from your app launcher or taskbar.
 
 To install by hand, download the Linux archive from the [Releases page](https://github.com/ryanistr/kanata-vx9s-driver/releases), extract it and run the included installer. Linux needs a Wayland or X11 desktop session, a working graphics driver and an installed desktop portal for file dialogs.
+
+The Linux package is tested on Ubuntu 22.04, Ubuntu 24.04 and Debian 12. The binary needs GLIBC 2.35 or newer (`libc6`), `libudev1` and a desktop session with a software or hardware OpenGL renderer.
 
 ## Using the App
 
