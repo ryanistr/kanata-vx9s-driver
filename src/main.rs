@@ -873,15 +873,11 @@ impl App {
             let title = if editing { "Change Parameters" } else { "Insert Event" };
             let modal=egui::Modal::new(egui::Id::new("event_editor")).frame(horizon::dialog_frame(ctx)).show(ctx, |ui| {
                 ui.set_width(470.);
-                ui.spacing_mut().item_spacing = egui::vec2(6., 9.);
+                ui.spacing_mut().item_spacing.y = 10.;
                 horizon::dialog_heading(ui,title);
                 if !editing && self.event_row.is_some() {
-                    ui.horizontal(|ui| {
-                        for (pos,label) in [(2,"Insert before"),(1,"Insert after"),(0,"Append")] {
-                            if horizon::text_chip(ui, label, self.event_position == pos, None) {
-                                self.event_position = pos;
-                            }
-                        }
+                    horizon::dialog_row(ui, "Position", |ui| {
+                        horizon::dialog_segments(ui, &mut self.event_position, &[(2,"Before"),(1,"After"),(0,"At end")]);
                     });
                 }
                 let tabs = [(Icon::Key, "Key & mouse", 0u8, 2u8), (Icon::Move, "Move", 3, 6),
@@ -897,61 +893,70 @@ impl App {
                         }
                     }
                 });
-                ui.add_space(3.);
+                ui.add_space(2.);
                 match self.event_action {
-                    DELAY_EDITOR => {
-                        ui.horizontal(|ui| {
-                            ui.label("Wait");
-                            ui.add(egui::TextEdit::singleline(&mut self.insert_delay)
-                                .margin(egui::Margin::symmetric(10, 6)).desired_width(72.));
-                            ui.label(egui::RichText::new("ms · 1–10000").color(horizon::MUTED));
-                        });
-                    }
+                    DELAY_EDITOR => {}
                     3..=6 => {
-                        ui.horizontal(|ui| {
-                            let (r, _) = ui.allocate_exact_size(egui::vec2(18., 18.), egui::Sense::hover());
-                            icons.paint(ui, r, Icon::Move, horizon::MUTED);
-                            ui.label("X");
-                            ui.add(egui::DragValue::new(&mut self.motion.0).range(-32767..=32767));
-                            ui.add_space(10.);
-                            ui.label("Y");
-                            ui.add(egui::DragValue::new(&mut self.motion.1).range(-32767..=32767));
+                        horizon::dialog_row(ui, "Move", |ui| {
+                            ui.horizontal(|ui| {
+                                let (r, _) = ui.allocate_exact_size(egui::vec2(18., 18.), egui::Sense::hover());
+                                icons.paint(ui, r, Icon::Move, horizon::MUTED);
+                                horizon::dialog_caption(ui, "X");
+                                ui.add(egui::DragValue::new(&mut self.motion.0).range(-32767..=32767));
+                                ui.add_space(12.);
+                                horizon::dialog_caption(ui, "Y");
+                                ui.add(egui::DragValue::new(&mut self.motion.1).range(-32767..=32767));
+                            });
                         });
+                        horizon::dialog_note(ui, "Relative movement in pixels.");
                     }
                     9 | 10 => {
-                        if horizon::icon_option(ui, &icons, Icon::Dpi, "Set DPI", self.event_action == 9, true) {
-                            self.event_action = 9;
-                        }
-                        if horizon::icon_option(ui, &icons, Icon::Undo, "Restore previous DPI", self.event_action == 10, true) {
-                            self.event_action = 10;
-                        }
+                        horizon::dialog_row(ui, "Action", |ui| {
+                            ui.vertical(|ui| {
+                                ui.spacing_mut().item_spacing.y = 6.;
+                                if horizon::icon_option(ui, &icons, Icon::Dpi, "Set DPI", self.event_action == 9, true) {
+                                    self.event_action = 9;
+                                }
+                                if horizon::icon_option(ui, &icons, Icon::Undo, "Restore previous DPI", self.event_action == 10, true) {
+                                    self.event_action = 10;
+                                }
+                            });
+                        });
                         if self.event_action == 9 {
-                            egui::ComboBox::from_label("Stage")
-                                .selected_text(DPI_VALUES[(self.dpi_code - 1) as usize].to_string())
-                                .show_ui(ui, |ui| {
-                                    for (i, v) in DPI_VALUES.iter().enumerate() {
-                                        ui.selectable_value(&mut self.dpi_code, i as u8 + 1, format!("{v} (code {})", i + 1));
-                                    }
-                                });
+                            horizon::dialog_row(ui, "DPI stage", |ui| {
+                                egui::ComboBox::from_id_salt("dpi_stage")
+                                    .selected_text(format!("{} DPI", DPI_VALUES[(self.dpi_code - 1) as usize]))
+                                    .show_ui(ui, |ui| {
+                                        for (i, v) in DPI_VALUES.iter().enumerate() {
+                                            ui.selectable_value(&mut self.dpi_code, i as u8 + 1, format!("{v} DPI"));
+                                        }
+                                    });
+                            });
                         }
                     }
                     13..=15 => {
-                        let w = (ui.available_width() - 12.) / 3.;
-                        ui.horizontal(|ui| {
-                            for n in 0..3u8 {
-                                if horizon::icon_chip(ui, &icons, Icon::Led, &format!("Mode {}", n + 1),
-                                    self.event_action == 13 + n, Some(w)) {
-                                    self.event_action = 13 + n;
+                        horizon::dialog_row(ui, "Mode", |ui| {
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 6.;
+                                let w = (ui.available_width() - 12.) / 3.;
+                                for n in 0..3u8 {
+                                    if horizon::icon_chip(ui, &icons, Icon::Led, &format!("Mode {}", n + 1),
+                                        self.event_action == 13 + n, Some(w)) {
+                                        self.event_action = 13 + n;
+                                    }
                                 }
-                            }
+                            });
                         });
-                        horizon::caption(ui, "Only mode 1 had a visible effect in device tests.");
-                        ui.horizontal(|ui| {
-                            for (i, preset) in LED_PRESETS.iter().enumerate() {
-                                if horizon::text_chip(ui, &format!("Preset {}", i + 1), false, None) {
-                                    self.led_params = LedProgram::parse(preset).unwrap();
+                        horizon::dialog_note(ui, "Mode 1 played in device tests. Modes 2 and 3 had no visible effect.");
+                        horizon::dialog_row(ui, "Presets", |ui| {
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 6.;
+                                for (i, preset) in LED_PRESETS.iter().enumerate() {
+                                    if horizon::text_chip(ui, &format!("Preset {}", i + 1), false, None) {
+                                        self.led_params = LedProgram::parse(preset).unwrap();
+                                    }
                                 }
-                            }
+                            });
                         });
                         let user_colors: [egui::Color32; 8] = std::array::from_fn(|i| {
                             if i == 0 { horizon::MUTED } else {
@@ -962,80 +967,96 @@ impl App {
                         let steps = &mut self.led_params.steps;
                         let len = steps.len();
                         let mut remove = None;
-                        egui::ScrollArea::vertical().max_height(210.).show(ui, |ui| {
-                            for (i, step) in steps.iter_mut().enumerate() {
-                                ui.horizontal(|ui| {
-                                    ui.add_sized([20., 26.], egui::Label::new(egui::RichText::new((i + 1).to_string()).color(horizon::MUTED)));
-                                    ui.add_sized([58., 26.], egui::DragValue::new(&mut step.effect).range(0..=11).clamp_existing_to_range(false))
-                                        .on_hover_text("Effect");
-                                    let (sw, _) = ui.allocate_exact_size(egui::vec2(12., 12.), egui::Sense::hover());
-                                    let swatch = if step.defined_color() || !(1..=7).contains(&step.color) {
-                                        horizon::MUTED
-                                    } else {
-                                        user_colors[usize::from(step.color)]
-                                    };
-                                    ui.painter().circle_filled(sw.center(), 5., swatch);
-                                    if step.defined_color() {
-                                        ui.add_sized([52., 26.], egui::Label::new(egui::RichText::new("Auto").color(horizon::MUTED)));
-                                    } else {
-                                        let mut color = step.color;
-                                        if ui.add_sized([52., 26.], egui::DragValue::new(&mut color).range(0..=255)).changed() {
-                                            step.color = color;
-                                        }
-                                    }
-                                    let mut ms = step.duration_ms();
-                                    if ui.add_sized([104., 26.], egui::DragValue::new(&mut ms).range(0..=31110).speed(122.).suffix(" ms"))
-                                        .on_hover_text("Time adjusts in 122 ms steps").changed() {
-                                        step.ticks = ((ms + 61) / 122) as u8;
-                                    }
-                                    if horizon::icon_square(ui, &icons, Icon::Remove, len > 1, 24.) {
-                                        remove = Some(i);
+                        horizon::dialog_row(ui, "Steps", |ui| {
+                            ui.vertical(|ui| {
+                                ui.spacing_mut().item_spacing.y = 6.;
+                                egui::ScrollArea::vertical().max_height(200.).show(ui, |ui| {
+                                    for (i, step) in steps.iter_mut().enumerate() {
+                                        ui.horizontal(|ui| {
+                                            ui.add_sized([20., 26.], egui::Label::new(egui::RichText::new((i + 1).to_string()).color(horizon::MUTED)));
+                                            ui.add_sized([58., 26.], egui::DragValue::new(&mut step.effect).range(0..=11).clamp_existing_to_range(false))
+                                                .on_hover_text("Effect");
+                                            let (sw, _) = ui.allocate_exact_size(egui::vec2(12., 12.), egui::Sense::hover());
+                                            let swatch = if step.defined_color() || !(1..=7).contains(&step.color) {
+                                                horizon::MUTED
+                                            } else {
+                                                user_colors[usize::from(step.color)]
+                                            };
+                                            ui.painter().circle_filled(sw.center(), 5., swatch);
+                                            if step.defined_color() {
+                                                ui.add_sized([52., 26.], egui::Label::new(egui::RichText::new("Defined").color(horizon::MUTED)));
+                                            } else {
+                                                let mut color = step.color;
+                                                if ui.add_sized([52., 26.], egui::DragValue::new(&mut color).range(0..=255)).changed() {
+                                                    step.color = color;
+                                                }
+                                            }
+                                            let mut ms = step.duration_ms();
+                                            if ui.add_sized([104., 26.], egui::DragValue::new(&mut ms).range(0..=31110).speed(122.).suffix(" ms"))
+                                                .on_hover_text("Time adjusts in 122 ms steps").changed() {
+                                                step.ticks = ((ms + 61) / 122) as u8;
+                                            }
+                                            if horizon::icon_square(ui, &icons, Icon::Remove, len > 1, 24.) {
+                                                remove = Some(i);
+                                            }
+                                        });
                                     }
                                 });
-                            }
+                                if let Some(i) = remove { steps.remove(i); }
+                                ui.horizontal(|ui| {
+                                    if horizon::icon_button(ui, &icons, Icon::Plus, "Add step") && steps.len() < 16 {
+                                        steps.push(*steps.last().unwrap());
+                                    }
+                                    horizon::dialog_caption(ui, &format!("{} of 16 steps · time in 122 ms increments", steps.len()));
+                                });
+                            });
                         });
-                        if let Some(i) = remove { steps.remove(i); }
-                        if horizon::icon_button(ui, &icons, Icon::Plus, "Add step") && steps.len() < 16 {
-                            steps.push(*steps.last().unwrap());
-                        }
                     }
                     _ => {
-                        let all = [(Icon::Tap, "Tap", 0u8), (Icon::Down, "Down", 1), (Icon::Up, "Up", 2)];
-                        let choices = if editing { &all[1..] } else { &all[..] };
-                        let w = (ui.available_width() - 6. * (choices.len() as f32 - 1.)) / choices.len() as f32;
-                        ui.horizontal(|ui| {
-                            for &(icon, label, val) in choices {
-                                if horizon::icon_chip(ui, &icons, icon, label, self.event_action == val, Some(w)) {
-                                    self.event_action = val;
+                        horizon::dialog_row(ui, "Action", |ui| {
+                            let all = [(Icon::Tap, "Tap", 0u8), (Icon::Down, "Down", 1), (Icon::Up, "Up", 2)];
+                            let choices = if editing { &all[1..] } else { &all[..] };
+                            let w = (ui.available_width() - 6. * (choices.len() as f32 - 1.)) / choices.len() as f32;
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 6.;
+                                for &(icon, label, val) in choices {
+                                    if horizon::icon_chip(ui, &icons, icon, label, self.event_action == val, Some(w)) {
+                                        self.event_action = val;
+                                    }
                                 }
-                            }
+                            });
                         });
-                        let field_w = ui.available_width() - 24.;
-                        ui.horizontal(|ui| {
-                            let (r, _) = ui.allocate_exact_size(egui::vec2(18., 18.), egui::Sense::hover());
-                            icons.paint(ui, r, Icon::Key, horizon::MUTED);
-                            ui.add(egui::TextEdit::singleline(&mut self.insert_key)
-                                .margin(egui::Margin::symmetric(10, 6))
-                                .hint_text("A, Space, F1 or 65").desired_width(field_w));
+                        horizon::dialog_row(ui, "Key", |ui| {
+                            ui.horizontal(|ui| {
+                                let (r, _) = ui.allocate_exact_size(egui::vec2(18., 18.), egui::Sense::hover());
+                                icons.paint(ui, r, Icon::Key, horizon::MUTED);
+                                ui.add(egui::TextEdit::singleline(&mut self.insert_key)
+                                    .margin(egui::Margin::symmetric(10, 6))
+                                    .hint_text("A, Space, F1 or 65").desired_width(ui.available_width()));
+                            });
                         });
-                        let w = (ui.available_width() - 12.) / 3.;
-                        ui.horizontal(|ui| {
-                            for (icon, label, code) in [(Icon::LeftClick, "Left", "240"),
-                                (Icon::RightClick, "Right", "241"), (Icon::MiddleClick, "Middle", "242")] {
-                                if horizon::icon_chip(ui, &icons, icon, label, self.insert_key == code, Some(w)) {
-                                    self.insert_key = code.into();
+                        horizon::dialog_row(ui, "Mouse", |ui| {
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 6.;
+                                let w = (ui.available_width() - 12.) / 3.;
+                                for (icon, label, code) in [(Icon::LeftClick, "Left", "240"),
+                                    (Icon::RightClick, "Right", "241"), (Icon::MiddleClick, "Middle", "242")] {
+                                    if horizon::icon_chip(ui, &icons, icon, label, self.insert_key == code, Some(w)) {
+                                        self.insert_key = code.into();
+                                    }
                                 }
-                            }
+                            });
                         });
                     }
                 }
-                if self.event_action != DELAY_EDITOR {
+                horizon::dialog_row(ui, if self.event_action == DELAY_EDITOR { "Wait" } else { "Delay" }, |ui| {
                     ui.horizontal(|ui| {
-                        ui.label("Delay");
-                        ui.add(egui::TextEdit::singleline(&mut self.insert_delay)
-                            .margin(egui::Margin::symmetric(10, 6)).desired_width(64.));
-                        ui.label(egui::RichText::new("ms").color(horizon::MUTED));
+                        ui.add(egui::TextEdit::singleline(&mut self.insert_delay).margin(egui::Margin::symmetric(10, 6)).desired_width(96.));
+                        horizon::dialog_caption(ui, if self.event_action == DELAY_EDITOR { "ms (1–10000)" } else { "ms" });
                     });
+                });
+                if self.event_action == DELAY_EDITOR {
+                    horizon::dialog_note(ui, "Wait without sending a key or mouse action.");
                 }
                 let valid = (self.event_action > 2 || event_key(&self.insert_key).is_some())
                         && self.insert_delay.trim().parse::<u16>().is_ok_and(|ms|
