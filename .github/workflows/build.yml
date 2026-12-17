@@ -1,5 +1,9 @@
-name: VX9S
-on: [push, pull_request, workflow_dispatch]
+name: Kanata
+on:
+  push:
+    branches: ['**']
+  pull_request:
+  workflow_dispatch:
 permissions:
   contents: read
 concurrency:
@@ -24,17 +28,17 @@ jobs:
         shell: pwsh
         run: |
           New-Item -Type Directory dist
-          Copy-Item target/release/vx9s-standalone.exe dist/VX9S-Standalone.exe
+          Copy-Item target/release/vx9s-standalone.exe dist/Kanata.exe
           Add-Type -AssemblyName System.Drawing
-          $app = Get-Item dist/VX9S-Standalone.exe
+          $app = Get-Item dist/Kanata.exe
           $icon = [Drawing.Icon]::ExtractAssociatedIcon($app.FullName)
           if (!$icon -or $app.VersionInfo.ProductName -ne 'Kanata') { throw 'Missing Windows resources' }
           $icon.Dispose()
           Get-FileHash $app.FullName
       - uses: actions/upload-artifact@v4
         with:
-          name: VX9S-Windows-x64
-          path: dist/VX9S-Standalone.exe
+          name: Kanata-Windows-x64
+          path: dist/Kanata.exe
   linux:
     runs-on: ubuntu-latest
     steps:
@@ -47,13 +51,17 @@ jobs:
       - name: Package Linux build
         run: |
           mkdir -p dist
-          cp target/release/vx9s-standalone dist/
+          cp target/release/vx9s-standalone dist/kanata
           cp packaging/linux/99-kanata.rules dist/
-          cp packaging/linux/kanata-vx9s.desktop dist/
-          cp assets/vx9s.png dist/kanata-vx9s.png
-          tar -C dist -czf VX9S-Linux-x64.tar.gz vx9s-standalone 99-kanata.rules kanata-vx9s.desktop kanata-vx9s.png
-          sha256sum VX9S-Linux-x64.tar.gz
+          cp packaging/linux/kanata.desktop dist/
+          cp packaging/linux/install.sh dist/
+          cp assets/vx9s.png dist/kanata.png
+          chmod +x dist/kanata dist/install.sh
+          tar -C dist -czf Kanata-Linux-x64.tar.gz kanata 99-kanata.rules kanata.desktop kanata.png install.sh
+          sha256sum Kanata-Linux-x64.tar.gz > Kanata-Linux-x64.tar.gz.sha256
       - uses: actions/upload-artifact@v4
         with:
-          name: VX9S-Linux-x64
-          path: VX9S-Linux-x64.tar.gz
+          name: Kanata-Linux-x64
+          path: |
+            Kanata-Linux-x64.tar.gz
+            Kanata-Linux-x64.tar.gz.sha256

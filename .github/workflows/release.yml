@@ -1,0 +1,82 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+      - name: Install Linux build dependencies
+        run: sudo apt-get update && sudo apt-get install -y libudev-dev pkg-config
+      - run: cargo test --locked --release --bin vx9s-standalone
+      - run: cargo build --locked --release --bin vx9s-standalone
+      - name: Package Kanata for Linux
+        run: |
+          mkdir -p dist
+          cp target/release/vx9s-standalone dist/kanata
+          cp packaging/linux/99-kanata.rules dist/
+          cp packaging/linux/kanata.desktop dist/
+          cp packaging/linux/install.sh dist/
+          cp assets/vx9s.png dist/kanata.png
+          chmod +x dist/kanata dist/install.sh
+          tar -C dist -czf Kanata-Linux-x64.tar.gz kanata 99-kanata.rules kanata.desktop kanata.png install.sh
+          sha256sum Kanata-Linux-x64.tar.gz > Kanata-Linux-x64.tar.gz.sha256
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Kanata-Linux-x64
+          path: |
+            Kanata-Linux-x64.tar.gz
+            Kanata-Linux-x64.tar.gz.sha256
+
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test --locked --release --lib
+      - run: cargo test --locked --release --bin vx9s-standalone
+      - run: cargo build --locked --release --bin vx9s-standalone
+      - name: Verify app icon and package executable
+        shell: pwsh
+        run: |
+          New-Item -Type Directory dist
+          Copy-Item target/release/vx9s-standalone.exe dist/Kanata.exe
+          Add-Type -AssemblyName System.Drawing
+          $app = Get-Item dist/Kanata.exe
+          $icon = [Drawing.Icon]::ExtractAssociatedIcon($app.FullName)
+          if (!$icon -or $app.VersionInfo.ProductName -ne 'Kanata') { throw 'Missing Windows resources' }
+          $icon.Dispose()
+          Get-FileHash $app.FullName
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Kanata-Windows-x64
+          path: dist/Kanata.exe
+
+  release:
+    needs: [linux, windows]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: Kanata-Linux-x64
+          path: release
+      - uses: actions/download-artifact@v4
+        with:
+          name: Kanata-Windows-x64
+          path: release
+      - name: Publish GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" release/* \
+            --repo "$GITHUB_REPOSITORY" \
+            --title "Kanata $GITHUB_REF_NAME" \
+            --generate-notes

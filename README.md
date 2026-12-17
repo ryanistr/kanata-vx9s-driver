@@ -4,7 +4,7 @@
 
 An independent desktop driver for the **Fantech Kanata S VX9S** gaming mouse, written entirely in Rust. Remap all six buttons, record macros, tune DPI and preview RGB effects in one standalone app. It communicates directly with the mouse over USB, so you don't need the Fantech software.
 
-**Pre-release.** Downloads will appear on the [Releases page](https://github.com/ryanistr/kanata-vx9s-driver/releases). No release has been published yet.
+**Pre-release.** Download the latest build from the [Releases page](https://github.com/ryanistr/kanata-vx9s-driver/releases).
 
 | Platform | Status |
 | --- | --- |
@@ -36,21 +36,39 @@ Choose which of the six stages the DPI button cycles through. Set each stage to 
 
 ![Advanced settings with six color-coded DPI stages and stepped controls](docs/images/advanced.png)
 
+## Windows
+
+Download [Kanata.exe](https://github.com/ryanistr/kanata-vx9s-driver/releases/latest/download/Kanata.exe) from the latest release and run it directly. No installer is required.
+
 ## Linux
 
-The Linux x64 release archive contains `vx9s-standalone`, `99-kanata.rules`, `kanata-vx9s.desktop` and `kanata-vx9s.png`.
+### Install with curl
 
-Extract the archive and install the launcher assets for the Wayland taskbar icon, then reopen Kanata:
+Copy and run this command in a terminal:
 
 ```sh
-sudo install -Dm755 vx9s-standalone /usr/local/bin/vx9s-standalone
-sudo install -Dm644 kanata-vx9s.png /usr/local/share/icons/hicolor/256x256/apps/kanata-vx9s.png
-sudo install -Dm644 kanata-vx9s.desktop /usr/local/share/applications/kanata-vx9s.desktop
+curl -fsSL https://raw.githubusercontent.com/ryanistr/kanata-vx9s-driver/main/packaging/linux/install.sh | sh
 ```
 
-Install the udev rule so your user can open the mouse, then reconnect it:
+The script downloads the latest Linux x64 release, verifies its checksum, installs `kanata` under `/usr/local/bin`, adds the **Kanata** launcher and icon, and installs the udev rule so your user can access the mouse. Reconnect the mouse afterwards and launch **Kanata** from your app launcher or taskbar.
+
+### Manual install
+
+Download [Kanata-Linux-x64.tar.gz](https://github.com/ryanistr/kanata-vx9s-driver/releases/latest/download/Kanata-Linux-x64.tar.gz) from the [Releases page](https://github.com/ryanistr/kanata-vx9s-driver/releases), extract it and run the included installer:
 
 ```sh
+mkdir Kanata-Linux-x64
+tar -xzf Kanata-Linux-x64.tar.gz -C Kanata-Linux-x64
+cd Kanata-Linux-x64
+./install.sh
+```
+
+Or install the archive files manually:
+
+```sh
+sudo install -Dm755 kanata /usr/local/bin/kanata
+sudo install -Dm644 kanata.png /usr/local/share/icons/hicolor/256x256/apps/kanata.png
+sudo install -Dm644 kanata.desktop /usr/local/share/applications/kanata.desktop
 sudo install -Dm644 99-kanata.rules /etc/udev/rules.d/99-kanata.rules
 sudo udevadm control --reload-rules && sudo udevadm trigger
 ```

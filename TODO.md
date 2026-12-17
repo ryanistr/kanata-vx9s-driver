@@ -31,4 +31,4 @@ At minimum speed, the reported DPI fade-out takes 10 s; Cycle Breathing and Neon
 - [x] Recheck Windows and Linux CI builds and update the README platform table and Linux instructions to match the artifacts.
 - [ ] Recheck backups and restore, and packaged builds on clean systems.
 - [x] Get explicit owner approval for public repository visibility.
-- [ ] Publish the first Linux release (owner approved); no release has been published yet.
+- [ ] Push a version tag to publish the first release (owner approved); tag-triggered GitHub Actions workflow builds and publishes Linux and Windows assets.

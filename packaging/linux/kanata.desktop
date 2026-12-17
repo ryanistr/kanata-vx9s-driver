@@ -1,8 +1,8 @@
 [Desktop Entry]
 Type=Application
 Name=Kanata
-Exec=vx9s-standalone
-Icon=kanata-vx9s
+Exec=kanata
+Icon=kanata
 StartupWMClass=kanata-vx9s
 Categories=Settings;HardwareSettings;
 Terminal=false

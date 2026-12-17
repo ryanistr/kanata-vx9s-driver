@@ -16,4 +16,5 @@
 !/packaging/linux/
 /packaging/linux/*
 !/packaging/linux/99-kanata.rules
-!/packaging/linux/kanata-vx9s.desktop
+!/packaging/linux/kanata.desktop
+!/packaging/linux/install.sh
