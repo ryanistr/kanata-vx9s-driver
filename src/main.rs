@@ -361,6 +361,13 @@ impl App {
             color_for: None, color_val: egui::Color32::WHITE,
         };
         app.stage = app.p["DPI_LEVEL"] as usize;
+        // Temporary visual-check hook: VX9S_DEBUG_EVENT=key|move|dpi|led|delay opens the event editor.
+        if let Ok(kind) = std::env::var("VX9S_DEBUG_EVENT") {
+            app.tab = 1;
+            app.event_row = Some(0);
+            app.insert_for = Some(app.macro_sel);
+            app.event_action = match kind.as_str() { "move" => 3, "dpi" => 9, "led" => 13, "delay" => DELAY_EDITOR, _ => 0 };
+        }
         app.start_reload();
         app
     }
